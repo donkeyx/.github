@@ -228,10 +228,10 @@ jobs:
             [ -z "${name}" ] && continue
             name="${name#\*}"
             echo "verify rc-assets/${name}"
-            gh attestation verify "rc-assets/${name}" -R "${GITHUB_REPOSITORY}"
+            gh attestation verify "rc-assets/${name}" -R "${GITHUB_REPOSITORY}" --signer-workflow donkeyx/.github/.github/workflows/release.yml
           done < rc-assets/SHA256SUMS
           echo "verify rc-assets/SHA256SUMS"
-          gh attestation verify rc-assets/SHA256SUMS -R "${GITHUB_REPOSITORY}"
+          gh attestation verify rc-assets/SHA256SUMS -R "${GITHUB_REPOSITORY}" --signer-workflow donkeyx/.github/.github/workflows/release.yml
 
       - name: Resolve image names
         if: ${{ inputs.images }}
@@ -446,7 +446,7 @@ jobs:
             [ -z "${name}" ] && continue
             name="${name#\*}"
             echo "verify final-assets/${name}"
-            gh attestation verify "final-assets/${name}" -R "${GITHUB_REPOSITORY}"
+            gh attestation verify "final-assets/${name}" -R "${GITHUB_REPOSITORY}" --signer-workflow donkeyx/.github/.github/workflows/release.yml
           done < final-assets/SHA256SUMS
           echo "verify final-assets/SHA256SUMS"
-          gh attestation verify final-assets/SHA256SUMS -R "${GITHUB_REPOSITORY}"
+          gh attestation verify final-assets/SHA256SUMS -R "${GITHUB_REPOSITORY}" --signer-workflow donkeyx/.github/.github/workflows/release.yml
