@@ -5,6 +5,9 @@ name: Release
 # exists, otherwise GitHub generated notes. Docker image publish stays in
 # docker.yml: this workflow always skips goreleaser docker pipes.
 # PR config checks use goreleaser-check.yml so they stay contents: read.
+# A vX.Y.Z-rc.N tag is published as a GitHub pre-release. A plain vX.Y.Z
+# tag whose matching rc tag already points at the same commit is skipped
+# so promote.yml can copy those assets without a second build.
 # Job names stay `release` and `attest`.
 
 on:
@@ -54,6 +57,16 @@ on:
         description: Create a draft release.
         type: boolean
         default: false
+    outputs:
+      skipped:
+        description: True when a final tag was skipped because a matching rc already exists.
+        value: ${{ jobs.release.outputs.skipped }}
+      prerelease:
+        description: True when this run published a vX.Y.Z-rc.N pre-release.
+        value: ${{ jobs.release.outputs.prerelease }}
+      tag:
+        description: Git tag this run released, or would have released.
+        value: ${{ jobs.release.outputs.tag }}
 
 permissions: {}
 
@@ -64,20 +77,60 @@ jobs:
     environment: ${{ inputs.environment }}
     permissions:
       contents: write
+    outputs:
+      skipped: ${{ steps.gate.outputs.skip }}
+      prerelease: ${{ steps.gate.outputs.prerelease }}
+      tag: ${{ github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
+      - name: Skip rebuild after promote
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          skip="false"
+          prerelease="false"
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            prerelease="true"
+            echo "rc tag ${tag}: publish a github pre-release"
+          elif [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            mapfile -t rc_refs < <(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}-rc." --jq '.[].ref' || true)
+            for ref in "${rc_refs[@]+"${rc_refs[@]}"}"; do
+              [ -z "${ref}" ] && continue
+              rc_tag="${ref#refs/tags/}"
+              rc_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${rc_tag}" --jq .sha)"
+              if [ "${rc_sha}" = "${GITHUB_SHA}" ]; then
+                skip="true"
+                echo "skip ${tag}: ${rc_tag} already points at ${GITHUB_SHA}"
+                break
+              fi
+            done
+            if [ "${skip}" != "true" ]; then
+              echo "plain ${tag}: no matching rc at this commit, release as usual"
+            fi
+          else
+            echo "tag ${tag} is not vX.Y.Z or vX.Y.Z-rc.N, release as usual"
+          fi
+          echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
+
       - name: Set up Go
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ inputs.go-version-file }}
           cache: ${{ inputs.cache }}
 
       - name: Install GoReleaser
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -86,6 +139,7 @@ jobs:
 
       - name: Prepare release notes
         id: notes
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         env:
           CHANGELOG: ${{ inputs.changelog }}
         run: |
@@ -118,6 +172,7 @@ jobs:
           fi
 
       - name: Run GoReleaser
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         working-directory: ${{ inputs.working-directory }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -147,7 +202,18 @@ jobs:
             exit 1
           fi
 
+      - name: Mark rc releases as pre-release
+        if: ${{ steps.gate.outputs.skip != 'true' && steps.gate.outputs.prerelease == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # goreleaser defaults prerelease to false unless the repo config
+          # sets auto. force it here so rc tags never look like latest.
+          gh release edit "${GITHUB_REF_NAME}" --prerelease --latest=false
+
       - name: Set release title and generated notes
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NAME_TEMPLATE: ${{ inputs.name-template }}
@@ -172,6 +238,7 @@ jobs:
           fi
 
       - name: Write SHA256SUMS
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         working-directory: ${{ inputs.working-directory }}
         env:
           DIST: ${{ inputs.dist }}
@@ -233,6 +300,7 @@ jobs:
           PY
 
       - name: Upload SHA256SUMS
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DIST: ${{ inputs.dist }}
@@ -242,7 +310,7 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" "${DIST}/SHA256SUMS" --clobber
 
       - name: Upload dist for attest
-        if: ${{ inputs.attest }}
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.attest }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
@@ -253,7 +321,7 @@ jobs:
   attest:
     name: attest
     needs: release
-    if: ${{ inputs.attest }}
+    if: ${{ inputs.attest && needs.release.outputs.skipped != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
