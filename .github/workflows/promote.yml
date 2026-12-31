@@ -1,0 +1,452 @@
+name: Promote
+
+# Promote a vX.Y.Z-rc.N build to the final vX.Y.Z release.
+# Does not rebuild. Retags the rc image digest, creates the final git
+# tag at the rc commit, and copies the rc GitHub Release assets.
+# Callers expose this as workflow_dispatch so the step is obvious in
+# Actions. The job runs in a GitHub Environment (default production)
+# so it can wait for approval.
+# Job name stays `promote`.
+
+on:
+  workflow_call:
+    inputs:
+      rc-tag:
+        description: RC tag to promote, e.g. v2.3.0-rc.1.
+        type: string
+        required: true
+      environment:
+        description: GitHub Environment for the promote job. Shows up in Actions and can require approval.
+        type: string
+        default: production
+      changelog:
+        description: Changelog path. Empty tries CHANGELOG.md then Changelog.md.
+        type: string
+        default: ""
+      name-template:
+        description: Release title. Placeholders {repo} {version} {tag}. Empty uses the tag.
+        type: string
+        default: ""
+      github-release:
+        description: Create the final GitHub Release and copy rc assets.
+        type: boolean
+        default: true
+      copy-assets:
+        description: Copy rc release binaries and SHA256SUMS onto the final release.
+        type: boolean
+        default: true
+      attest:
+        description: Verify rc build provenance attestations before copying assets. Turn off on private free-plan repos.
+        type: boolean
+        default: true
+      images:
+        description: Retag the rc image digest to the final semver tags and latest.
+        type: boolean
+        default: true
+      ghcr-image:
+        description: GHCR image name. Empty uses ghcr.io/<owner>/<repo>.
+        type: string
+        default: ""
+      dockerhub-image:
+        description: Docker Hub image name without the registry. Empty uses <owner>/<repo>.
+        type: string
+        default: ""
+      push-ghcr:
+        description: Retag the GHCR image.
+        type: boolean
+        default: true
+      push-dockerhub:
+        description: Retag the Docker Hub image.
+        type: boolean
+        default: true
+    secrets:
+      DOCKERHUB_TOKEN:
+        description: Docker Hub access token. Optional if Docker Hub retag is off or vars.DOCKERHUB_USERNAME is empty.
+        required: false
+    outputs:
+      tag:
+        description: Final git tag, e.g. v2.3.0.
+        value: ${{ jobs.promote.outputs.tag }}
+      version:
+        description: Final version without the v prefix, e.g. 2.3.0.
+        value: ${{ jobs.promote.outputs.version }}
+      rc-tag:
+        description: RC tag that was promoted.
+        value: ${{ jobs.promote.outputs.rc-tag }}
+      sha:
+        description: Commit the rc tag and final tag point at.
+        value: ${{ jobs.promote.outputs.sha }}
+      digest:
+        description: Image digest that was retagged. Empty when images is false.
+        value: ${{ jobs.promote.outputs.digest }}
+      ghcr-ref:
+        description: GHCR image pinned to the promoted digest. Empty when GHCR retag is off.
+        value: ${{ jobs.promote.outputs.ghcr-ref }}
+      dockerhub-ref:
+        description: Docker Hub image pinned to the promoted digest. Empty when Docker Hub retag is off.
+        value: ${{ jobs.promote.outputs.dockerhub-ref }}
+
+permissions: {}
+
+jobs:
+  promote:
+    name: promote
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: write
+      packages: write
+      attestations: read
+    outputs:
+      tag: ${{ steps.ids.outputs.tag }}
+      version: ${{ steps.ids.outputs.version }}
+      rc-tag: ${{ steps.ids.outputs.rc-tag }}
+      sha: ${{ steps.ids.outputs.sha }}
+      digest: ${{ steps.images.outputs.digest }}
+      ghcr-ref: ${{ steps.images.outputs.ghcr-ref }}
+      dockerhub-ref: ${{ steps.images.outputs.dockerhub-ref }}
+    steps:
+      - name: Resolve rc tag
+        id: ids
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RC_TAG: ${{ inputs.rc-tag }}
+        run: |
+          set -euo pipefail
+          rc="${RC_TAG}"
+          if [[ ! "${rc}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            echo "rc-tag must look like v2.3.0-rc.1, got ${rc}"
+            exit 1
+          fi
+          version="${rc#v}"
+          version="${version%%-rc.*}"
+          tag="v${version}"
+          if ! sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${rc}" --jq .sha)"; then
+            echo "missing rc tag ${rc}"
+            exit 1
+          fi
+          echo "rc=${rc}"
+          echo "tag=${tag}"
+          echo "version=${version}"
+          echo "sha=${sha}"
+          {
+            echo "rc-tag=${rc}"
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "sha=${sha}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout rc commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ids.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Check final tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ids.outputs.tag }}
+          SHA: ${{ steps.ids.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if existing="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha 2>/dev/null)"; then
+            if [ "${existing}" != "${SHA}" ]; then
+              echo "${TAG} already points at ${existing}, rc is ${SHA}"
+              exit 1
+            fi
+            echo "${TAG} already points at ${SHA}"
+          else
+            echo "${TAG} is free"
+          fi
+
+      - name: Prepare release notes
+        if: ${{ inputs.github-release }}
+        id: notes
+        env:
+          CHANGELOG: ${{ inputs.changelog }}
+          VERSION: ${{ steps.ids.outputs.version }}
+          RC_TAG: ${{ steps.ids.outputs.rc-tag }}
+        run: |
+          set -euo pipefail
+          changelog="${CHANGELOG}"
+          if [ -z "${changelog}" ]; then
+            for candidate in CHANGELOG.md Changelog.md; do
+              if [ -f "${candidate}" ]; then
+                changelog="${candidate}"
+                break
+              fi
+            done
+          fi
+          : > release-notes.md
+          if [ -n "${changelog}" ] && [ -f "${changelog}" ]; then
+            awk -v ver="${VERSION}" '
+              function heading(line, want) {
+                return index(line, "## [" want "]") == 1
+              }
+              heading($0, ver) || heading($0, "v" ver) { in_section=1; next }
+              in_section && index($0, "## [") == 1 { exit }
+              in_section { print }
+            ' "${changelog}" > release-notes.md
+          fi
+          if [ ! -s release-notes.md ]; then
+            printf 'Promoted from %s.\n' "${RC_TAG}" > release-notes.md
+          fi
+
+      - name: Download rc release assets
+        if: ${{ inputs.github-release && inputs.copy-assets }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RC_TAG: ${{ steps.ids.outputs.rc-tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${RC_TAG}" >/dev/null; then
+            echo "missing github release for ${RC_TAG}"
+            exit 1
+          fi
+          mkdir -p rc-assets
+          gh release download "${RC_TAG}" -D rc-assets
+          if [ ! -f rc-assets/SHA256SUMS ]; then
+            echo "rc release ${RC_TAG} has no SHA256SUMS"
+            exit 1
+          fi
+          (cd rc-assets && sha256sum -c SHA256SUMS)
+          echo "rc checksums ok"
+
+      - name: Verify rc attestations
+        if: ${{ inputs.github-release && inputs.copy-assets && inputs.attest }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -f rc-assets/SHA256SUMS ]; then
+            echo "missing rc-assets/SHA256SUMS"
+            exit 1
+          fi
+          while read -r _ name; do
+            [ -z "${name}" ] && continue
+            name="${name#\*}"
+            echo "verify rc-assets/${name}"
+            gh attestation verify "rc-assets/${name}" -R "${GITHUB_REPOSITORY}"
+          done < rc-assets/SHA256SUMS
+          echo "verify rc-assets/SHA256SUMS"
+          gh attestation verify rc-assets/SHA256SUMS -R "${GITHUB_REPOSITORY}"
+
+      - name: Resolve image names
+        if: ${{ inputs.images }}
+        id: img
+        env:
+          GHCR_IMAGE: ${{ inputs.ghcr-image }}
+          DOCKERHUB_IMAGE: ${{ inputs.dockerhub-image }}
+          PUSH_GHCR: ${{ inputs.push-ghcr }}
+          PUSH_DOCKERHUB: ${{ inputs.push-dockerhub }}
+        run: |
+          set -euo pipefail
+          ghcr="${GHCR_IMAGE}"
+          hub="${DOCKERHUB_IMAGE}"
+          if [ -z "${ghcr}" ]; then
+            ghcr="ghcr.io/${GITHUB_REPOSITORY}"
+          fi
+          if [ -z "${hub}" ]; then
+            hub="${GITHUB_REPOSITORY}"
+          fi
+          if [ "${PUSH_GHCR}" != "true" ] && [ "${PUSH_DOCKERHUB}" != "true" ]; then
+            echo "need push-ghcr or push-dockerhub when images is true"
+            exit 1
+          fi
+          {
+            echo "ghcr=${ghcr}"
+            echo "hub=${hub}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Docker Buildx
+        if: ${{ inputs.images }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        if: ${{ inputs.images && inputs.push-dockerhub && vars.DOCKERHUB_USERNAME != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        if: ${{ inputs.images && inputs.push-ghcr }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Retag rc digest
+        if: ${{ inputs.images }}
+        id: images
+        env:
+          RC_TAG: ${{ steps.ids.outputs.rc-tag }}
+          VERSION: ${{ steps.ids.outputs.version }}
+          TAG: ${{ steps.ids.outputs.tag }}
+          GHCR: ${{ steps.img.outputs.ghcr }}
+          HUB: ${{ steps.img.outputs.hub }}
+          PUSH_GHCR: ${{ inputs.push-ghcr }}
+          PUSH_DOCKERHUB: ${{ inputs.push-dockerhub }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          if [ "${PUSH_DOCKERHUB}" = "true" ] && [ -z "${DOCKERHUB_USERNAME}" ]; then
+            echo "DOCKERHUB_USERNAME is empty. set it as a repo var or on the promote environment"
+            exit 1
+          fi
+
+          inspect_digest() {
+            docker buildx imagetools inspect "$1" | awk '/^Digest:/ { print $2; exit }'
+          }
+
+          major="${VERSION%%.*}"
+          minor="${VERSION#*.}"
+          minor="${minor%%.*}"
+          tags=("${TAG}" "${VERSION}" "${major}.${minor}" "${major}" "latest")
+
+          digest=""
+          ghcr_ref=""
+          hub_ref=""
+
+          retag_one() {
+            local image="$1"
+            local src="${image}:${RC_TAG}"
+            local got
+            got="$(inspect_digest "${src}")"
+            if [ -z "${got}" ]; then
+              echo "could not read digest for ${src}"
+              exit 1
+            fi
+            echo "${src} -> ${got}"
+            if [ -z "${digest}" ]; then
+              digest="${got}"
+            elif [ "${digest}" != "${got}" ]; then
+              echo "digest mismatch: ${digest} vs ${got} on ${src}"
+              exit 1
+            fi
+            local args=()
+            local t
+            for t in "${tags[@]}"; do
+              args+=(-t "${image}:${t}")
+            done
+            docker buildx imagetools create "${args[@]}" "${image}@${got}"
+            for t in "${tags[@]}"; do
+              local dest
+              dest="$(inspect_digest "${image}:${t}")"
+              if [ "${dest}" != "${got}" ]; then
+                echo "${image}:${t} is ${dest}, want ${got}"
+                exit 1
+              fi
+            done
+          }
+
+          if [ "${PUSH_GHCR}" = "true" ]; then
+            retag_one "${GHCR}"
+            ghcr_ref="${GHCR}@${digest}"
+          fi
+          if [ "${PUSH_DOCKERHUB}" = "true" ]; then
+            retag_one "docker.io/${HUB}"
+            hub_ref="docker.io/${HUB}@${digest}"
+          fi
+
+          {
+            echo "digest=${digest}"
+            echo "ghcr-ref=${ghcr_ref}"
+            echo "dockerhub-ref=${hub_ref}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Create final git tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ids.outputs.tag }}
+          RC_TAG: ${{ steps.ids.outputs.rc-tag }}
+          SHA: ${{ steps.ids.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if existing="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha 2>/dev/null)"; then
+            if [ "${existing}" != "${SHA}" ]; then
+              echo "${TAG} already points at ${existing}, rc is ${SHA}"
+              exit 1
+            fi
+            echo "${TAG} already exists at ${SHA}"
+            exit 0
+          fi
+          # GITHUB_TOKEN tag pushes do not start workflows. release.yml and
+          # docker.yml still skip a vX.Y.Z tag when a matching rc exists, in
+          # case a PAT push does fire them.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${TAG}" \
+            -f sha="${SHA}"
+          echo "created ${TAG} at ${SHA} from ${RC_TAG}"
+
+      - name: Publish final GitHub Release
+        if: ${{ inputs.github-release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ids.outputs.tag }}
+          VERSION: ${{ steps.ids.outputs.version }}
+          RC_TAG: ${{ steps.ids.outputs.rc-tag }}
+          NAME_TEMPLATE: ${{ inputs.name-template }}
+          COPY_ASSETS: ${{ inputs.copy-assets }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY#*/}"
+          title="${TAG}"
+          if [ -n "${NAME_TEMPLATE}" ]; then
+            title="${NAME_TEMPLATE}"
+            title="${title//\{repo\}/${repo}}"
+            title="${title//\{version\}/${VERSION}}"
+            title="${title//\{tag\}/${TAG}}"
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "${title}" --notes-file release-notes.md --prerelease=false --latest=true --draft=false
+          else
+            gh release create "${TAG}" --verify-tag --title "${title}" --notes-file release-notes.md --latest
+          fi
+          if [ "${COPY_ASSETS}" = "true" ]; then
+            shopt -s nullglob
+            files=(rc-assets/*)
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "no rc assets to copy"
+              exit 1
+            fi
+            gh release upload "${TAG}" "${files[@]}" --clobber
+          fi
+
+      - name: Re-verify final checksums
+        if: ${{ inputs.github-release && inputs.copy-assets }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ids.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p final-assets
+          gh release download "${TAG}" -D final-assets
+          if [ ! -f final-assets/SHA256SUMS ]; then
+            echo "final release ${TAG} has no SHA256SUMS"
+            exit 1
+          fi
+          (cd final-assets && sha256sum -c SHA256SUMS)
+          echo "final checksums ok"
+
+      - name: Re-verify final attestations
+        if: ${{ inputs.github-release && inputs.copy-assets && inputs.attest }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -f final-assets/SHA256SUMS ]; then
+            echo "missing final-assets/SHA256SUMS"
+            exit 1
+          fi
+          while read -r _ name; do
+            [ -z "${name}" ] && continue
+            name="${name#\*}"
+            echo "verify final-assets/${name}"
+            gh attestation verify "final-assets/${name}" -R "${GITHUB_REPOSITORY}"
+          done < final-assets/SHA256SUMS
+          echo "verify final-assets/SHA256SUMS"
+          gh attestation verify final-assets/SHA256SUMS -R "${GITHUB_REPOSITORY}"

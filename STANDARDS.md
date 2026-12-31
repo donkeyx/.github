@@ -42,6 +42,13 @@ This is the short list I actually follow across the donkeyx repos.
 * attest the release binaries unless the repo is private on the free plan
 * image publish stays on `docker.yml`. don't also push images from GoReleaser
 * changelog notes come from a `## [version]` heading when that section exists. `## [vversion]` is fine too
+* ship through an rc first. tag `vX.Y.Z-rc.N`, get a GitHub pre-release and rc/sha image tags, then run the Promote workflow
+* promote is a manual `workflow_dispatch` with `rc-tag`. it runs in the `production` environment, does not rebuild, and retags the rc digest to `vX.Y.Z`, `X.Y.Z`, `X.Y`, `X`, and `latest`
+* promote copies the rc binaries, `SHA256SUMS`, and attestations onto the final GitHub Release and re-checks the checksums
+* a `vX.Y.Z` tag whose matching rc already points at the same commit does not rebuild. `release.yml` and `docker.yml` skip that tag
+* a plain `vX.Y.Z` tag with no matching rc still builds as before. that's the escape hatch
+* staging deploys hang off the rc run. production deploys hang off a successful promote, not off the final tag push
+* promote has to work from the Actions UI and from `POST /repos/{owner}/{repo}/actions/workflows/promote.yml/dispatches` with a PAT
 
 ## Renovate
 

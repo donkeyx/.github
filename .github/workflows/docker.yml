@@ -5,6 +5,10 @@ name: Docker
 # Unpublished builds export a docker tar so the scan job can see the image
 # on its own runner. Published images are still pulled from the registry.
 # Set scan-only true to scan a published image on a schedule.
+# A vX.Y.Z-rc.N tag publishes only the rc tag and sha tags. latest, X.Y, X
+# and the bare X.Y.Z stay put until promote.yml retags that digest.
+# A plain vX.Y.Z tag whose matching rc tag already points at the same
+# commit is skipped so promote does not start a second build.
 # Job names stay `build` and `scan`.
 
 on:
@@ -125,6 +129,15 @@ on:
       scan-ref:
         description: Image ref that Trivy scanned, or would scan.
         value: ${{ jobs.build.outputs.scan-ref }}
+      digest:
+        description: Published image digest. Empty when the build did not push.
+        value: ${{ jobs.build.outputs.digest }}
+      prerelease:
+        description: True when this run published a vX.Y.Z-rc.N tag.
+        value: ${{ jobs.build.outputs.prerelease }}
+      skipped:
+        description: True when a final tag was skipped because a matching rc already exists.
+        value: ${{ jobs.build.outputs.skipped }}
 
 permissions: {}
 
@@ -141,14 +154,51 @@ jobs:
       tags: ${{ steps.meta.outputs.tags }}
       scan-ref: ${{ steps.scanref.outputs.ref }}
       scan-local: ${{ steps.scanref.outputs.local }}
+      digest: ${{ steps.push.outputs.digest }}
+      prerelease: ${{ steps.gate.outputs.prerelease }}
+      skipped: ${{ steps.gate.outputs.skip }}
     steps:
+      - name: Skip rebuild after promote
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          skip="false"
+          prerelease="false"
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]] && [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            prerelease="true"
+            echo "rc tag ${tag}: publish rc + sha only"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]] && [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            mapfile -t rc_refs < <(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}-rc." --jq '.[].ref' || true)
+            for ref in "${rc_refs[@]+"${rc_refs[@]}"}"; do
+              [ -z "${ref}" ] && continue
+              rc_tag="${ref#refs/tags/}"
+              rc_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${rc_tag}" --jq .sha)"
+              if [ "${rc_sha}" = "${GITHUB_SHA}" ]; then
+                skip="true"
+                echo "skip ${tag}: ${rc_tag} already points at ${GITHUB_SHA}"
+                break
+              fi
+            done
+            if [ "${skip}" != "true" ]; then
+              echo "plain ${tag}: no matching rc at this commit, build as usual"
+            fi
+          fi
+          {
+            echo "skip=${skip}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Checkout
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check Dockerfile pins
-        if: ${{ inputs.require-digest-pin }}
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.require-digest-pin }}
         env:
           DOCKERFILE: ${{ inputs.dockerfile }}
         run: |
@@ -176,6 +226,7 @@ jobs:
 
       - name: Resolve image names and build flags
         id: cfg
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         env:
           GHCR_IMAGE: ${{ inputs.ghcr-image }}
           DOCKERHUB_IMAGE: ${{ inputs.dockerhub-image }}
@@ -259,6 +310,17 @@ jobs:
           EOF
           )"
           fi
+          # Caller tag lists sometimes force latest on every v* tag. rc
+          # publishes ignore that and keep latest / X.Y / X where they are.
+          if [[ "${GITHUB_REF}" == refs/tags/* ]] && [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            tags="$(cat <<'EOF'
+          type=sha
+          type=ref,event=tag
+          type=semver,pattern={{version}}
+          EOF
+          )"
+            echo "rc tags only: sha, ${GITHUB_REF_NAME}, ${GITHUB_REF_NAME#v}"
+          fi
           {
             echo "ghcr=${ghcr}"
             echo "hub=${hub}"
@@ -276,27 +338,29 @@ jobs:
 
       - name: Docker metadata
         id: meta
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.cfg.outputs.images }}
           tags: ${{ steps.cfg.outputs.tags }}
 
       - name: Set up QEMU
-        if: ${{ contains(steps.cfg.outputs.platforms, 'arm64') }}
+        if: ${{ steps.gate.outputs.skip != 'true' && contains(steps.cfg.outputs.platforms, 'arm64') }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to Docker Hub
-        if: ${{ inputs.publish && inputs.push-dockerhub && vars.DOCKERHUB_USERNAME != '' }}
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.publish && inputs.push-dockerhub && vars.DOCKERHUB_USERNAME != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Log in to GHCR
-        if: ${{ inputs.publish && inputs.push-ghcr }}
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.publish && inputs.push-ghcr }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -304,7 +368,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build local image
-        if: ${{ !inputs.publish }}
+        if: ${{ steps.gate.outputs.skip != 'true' && !inputs.publish }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ inputs.context }}
@@ -323,11 +387,12 @@ jobs:
           sbom: false
 
       - name: Load local image
-        if: ${{ !inputs.publish }}
+        if: ${{ steps.gate.outputs.skip != 'true' && !inputs.publish }}
         run: docker load -i "${RUNNER_TEMP}/image.tar"
 
       - name: Build and push
-        if: ${{ inputs.publish }}
+        id: push
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.publish }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ inputs.context }}
@@ -345,7 +410,7 @@ jobs:
           sbom: ${{ steps.cfg.outputs.sbom }}
 
       - name: Check non-root USER
-        if: ${{ inputs.require-nonroot && steps.cfg.outputs.load == 'true' }}
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.require-nonroot && steps.cfg.outputs.load == 'true' }}
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
@@ -361,7 +426,7 @@ jobs:
           esac
 
       - name: Smoke
-        if: ${{ inputs.smoke-run != '' && steps.cfg.outputs.load == 'true' }}
+        if: ${{ steps.gate.outputs.skip != 'true' && inputs.smoke-run != '' && steps.cfg.outputs.load == 'true' }}
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
           SMOKE_RUN: ${{ inputs.smoke-run }}
@@ -374,6 +439,7 @@ jobs:
 
       - name: Pick scan ref
         id: scanref
+        if: ${{ steps.gate.outputs.skip != 'true' }}
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
           GHCR: ${{ steps.cfg.outputs.ghcr }}
@@ -401,7 +467,7 @@ jobs:
           echo "scan ref ${ref} local=${local_scan}"
 
       - name: Upload local image for scan
-        if: ${{ !inputs.publish && inputs.scan }}
+        if: ${{ steps.gate.outputs.skip != 'true' && !inputs.publish && inputs.scan }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-image
@@ -410,7 +476,7 @@ jobs:
           retention-days: 1
 
       - name: Update Docker Hub README
-        if: ${{ inputs.publish && inputs.push-dockerhub && inputs.update-dockerhub-readme && vars.DOCKERHUB_USERNAME != '' && inputs.dockerhub-short-description != '' }}
+        if: ${{ steps.gate.outputs.skip != 'true' && steps.gate.outputs.prerelease != 'true' && inputs.publish && inputs.push-dockerhub && inputs.update-dockerhub-readme && vars.DOCKERHUB_USERNAME != '' && inputs.dockerhub-short-description != '' }}
         continue-on-error: true
         uses: peter-evans/dockerhub-description@19aa72802ae6730a0c3106ae5a7927a91d2177d4 # v5.0.1
         with:
@@ -429,7 +495,7 @@ jobs:
         !cancelled() &&
         (
           inputs.scan-only ||
-          (inputs.scan && needs.build.result == 'success')
+          (inputs.scan && needs.build.result == 'success' && needs.build.outputs.skipped != 'true')
         )
       }}
     runs-on: ubuntu-latest
