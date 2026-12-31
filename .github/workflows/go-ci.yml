@@ -1,0 +1,130 @@
+name: Go CI
+
+# Shared Go checks. Callers pin this file to a commit SHA.
+# Job names stay `go` and `golangci-lint` so they can be required checks.
+
+on:
+  workflow_call:
+    inputs:
+      go-version-file:
+        description: Path to the go.mod (or go.work) file setup-go should read.
+        type: string
+        default: go.mod
+      working-directory:
+        description: Directory to run the Go commands in.
+        type: string
+        default: .
+      cache:
+        description: Enable the setup-go module cache. Turn off when the module has no go.sum.
+        type: boolean
+        default: true
+      gofmt:
+        description: Fail if gofmt -l reports any files.
+        type: boolean
+        default: true
+      vet:
+        description: Run go vet ./...
+        type: boolean
+        default: true
+      test-args:
+        description: Arguments passed to go test.
+        type: string
+        default: -race -count=1 ./...
+      build-command:
+        description: Optional extra build command after tests. Empty skips the step.
+        type: string
+        default: ""
+      govulncheck:
+        description: Run govulncheck after tests.
+        type: boolean
+        default: false
+      govulncheck-version:
+        description: Module version for golang.org/x/vuln/cmd/govulncheck.
+        type: string
+        default: v1.11.0
+      golangci-lint:
+        description: Run golangci-lint in a second job.
+        type: boolean
+        default: false
+      golangci-lint-version:
+        description: golangci-lint version installed by golangci-lint-action.
+        type: string
+        default: v2.16.0
+
+permissions: {}
+
+jobs:
+  go:
+    name: go
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+          cache: ${{ inputs.cache }}
+
+      - name: Check formatting
+        if: ${{ inputs.gofmt }}
+        run: |
+          set -euo pipefail
+          dirty="$(gofmt -l .)"
+          if [ -n "${dirty}" ]; then
+            echo "gofmt needed:"
+            echo "${dirty}"
+            exit 1
+          fi
+
+      - name: Vet
+        if: ${{ inputs.vet }}
+        run: go vet ./...
+
+      - name: Test
+        run: go test ${{ inputs.test-args }}
+
+      - name: Build
+        if: ${{ inputs.build-command != '' }}
+        run: ${{ inputs.build-command }}
+        env:
+          CGO_ENABLED: "0"
+
+      - name: govulncheck
+        if: ${{ inputs.govulncheck }}
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${{ inputs.govulncheck-version }}" ./...
+
+  golangci-lint:
+    name: golangci-lint
+    if: ${{ inputs.golangci-lint }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+          cache: ${{ inputs.cache }}
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: ${{ inputs.golangci-lint-version }}
+          working-directory: ${{ inputs.working-directory }}
