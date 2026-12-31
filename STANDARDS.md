@@ -44,6 +44,7 @@ This is the short list I actually follow across the donkeyx repos.
 * changelog notes come from a `## [version]` heading when that section exists. `## [vversion]` is fine too
 * ship through an rc first. tag `vX.Y.Z-rc.N`, get a GitHub pre-release and rc/sha image tags, then run the Promote workflow
 * promote is a manual `workflow_dispatch` with `rc-tag`. it runs in the `production` environment, does not rebuild, and retags the rc digest to `vX.Y.Z`, `X.Y.Z`, `X.Y`, `X`, and `latest`
+* pushes to `master` only publish the `master` and `sha-<short>` image tags. `latest` only moves on promote, or on a plain `vX.Y.Z` escape-hatch tag
 * promote copies the rc binaries, `SHA256SUMS`, and attestations onto the final GitHub Release and re-checks the checksums
 * a `vX.Y.Z` tag whose matching rc already points at the same commit does not rebuild. `release.yml` and `docker.yml` skip that tag
 * a plain `vX.Y.Z` tag with no matching rc still builds as before. that's the escape hatch
