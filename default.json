@@ -34,6 +34,12 @@
       "description": "Pin GitHub Actions by commit SHA.",
       "matchManagers": ["github-actions"],
       "pinDigests": true
+    },
+    {
+      "description": "hold postgres on 18 until prod moves to 19",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["postgres"],
+      "allowedVersions": "<19"
     }
   ]
 }
