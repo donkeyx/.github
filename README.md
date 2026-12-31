@@ -159,6 +159,8 @@ Docker-only repos set `github-release: false` and `copy-assets: false` on promot
 
 If a caller passes its own `tags:` list to `docker.yml`, rc publishes ignore that list and use the rc-only set. That stops a custom `latest` rule from moving `latest` on an rc tag.
 
+Pushes to `master` (and `release/*`, and the weekly rebuilds) only publish the branch name and `sha-<short>` image tags. They don't move `latest` anymore, even if a caller passes its own `tags:` list with a `latest` rule. `latest` only moves when you promote, or when a plain `vX.Y.Z` tag builds through the escape hatch and its tag list includes `latest`.
+
 ### Staging then production
 
 Repo deploys stay in the caller. Chain them like this.

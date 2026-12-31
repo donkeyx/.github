@@ -5,6 +5,7 @@ name: Docker
 # Unpublished builds export a docker tar so the scan job can see the image
 # on its own runner. Published images are still pulled from the registry.
 # Set scan-only true to scan a published image on a schedule.
+# Branch pushes publish only the branch name and sha tags, never latest.
 # A vX.Y.Z-rc.N tag publishes only the rc tag and sha tags. latest, X.Y, X
 # and the bare X.Y.Z stay put until promote.yml retags that digest.
 # A plain vX.Y.Z tag whose matching rc tag already points at the same
@@ -306,9 +307,15 @@ jobs:
           type=semver,pattern={{version}}
           type=semver,pattern={{major}}
           type=semver,pattern={{major}}.{{minor}}
-          type=raw,value=latest,enable={{is_default_branch}}
           EOF
           )"
+          fi
+          # Branch pushes (master, release/*, weekly rebuilds) only get the
+          # branch name and sha tags. latest moves on promote, or on a plain
+          # vX.Y.Z tag that builds as the escape hatch. Drop any latest rule a
+          # caller passes in so a custom list can't move it from a branch.
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            tags="$(printf '%s\n' "${tags}" | grep -v -E '^[[:space:]]*type=raw,value=latest(,|$)' || true)"
           fi
           # Caller tag lists sometimes force latest on every v* tag. rc
           # publishes ignore that and keep latest / X.Y / X where they are.
