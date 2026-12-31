@@ -26,7 +26,7 @@ This is the short list I actually follow across the donkeyx repos.
 * publish `linux/amd64` and `linux/arm64` unless the cluster is amd64-only
 * public images go to Docker Hub and GHCR. private images can stay on GHCR
 * weekly Trivy scan of the published image. CRITICAL/HIGH, ignore unfixed, SARIF to code scanning when the repo has it
-* PR builds stay local: amd64, load, smoke, no registry login
+* PR builds stay local: amd64, load, smoke, no registry login. Trivy scans that local image, not a tag that was never pushed
 
 ## Go
 

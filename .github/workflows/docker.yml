@@ -2,6 +2,8 @@ name: Docker
 
 # Shared image build, optional publish to GHCR and Docker Hub, then Trivy.
 # PRs should leave publish false so the job stays read-only.
+# Unpublished builds export a docker tar so the scan job can see the image
+# on its own runner. Published images are still pulled from the registry.
 # Set scan-only true to scan a published image on a schedule.
 # Job names stay `build` and `scan`.
 
@@ -138,6 +140,7 @@ jobs:
     outputs:
       tags: ${{ steps.meta.outputs.tags }}
       scan-ref: ${{ steps.scanref.outputs.ref }}
+      scan-local: ${{ steps.scanref.outputs.local }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -226,19 +229,22 @@ jobs:
             fi
           fi
           provenance="${PROVENANCE}"
-          if [ -z "${provenance}" ]; then
-            if [ "${PUBLISH}" = "true" ]; then
-              provenance="mode=max"
-            else
-              provenance="false"
-            fi
-          fi
           sbom="${SBOM}"
-          if [ -z "${sbom}" ]; then
-            if [ "${PUBLISH}" = "true" ]; then
+          if [ "${PUBLISH}" != "true" ]; then
+            # Local docker tar / load cannot carry attestations. Keep PR scans working
+            # even if a caller still asks for provenance on an unpublished build.
+            provenance="false"
+            sbom="false"
+            if [ "${load}" != "true" ]; then
+              echo "unpublished builds load the image so smoke, non-root, and scan can see it"
+              load="true"
+            fi
+          else
+            if [ -z "${provenance}" ]; then
+              provenance="mode=max"
+            fi
+            if [ -z "${sbom}" ]; then
               sbom="true"
-            else
-              sbom="false"
             fi
           fi
           tags="${TAGS}"
@@ -297,14 +303,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build local image
+        if: ${{ !inputs.publish }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ steps.cfg.outputs.platforms }}
+          load: false
+          push: false
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          no-cache: ${{ inputs.no-cache }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ inputs.build-args }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Load local image
+        if: ${{ !inputs.publish }}
+        run: docker load -i "${RUNNER_TEMP}/image.tar"
+
       - name: Build and push
+        if: ${{ inputs.publish }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
           platforms: ${{ steps.cfg.outputs.platforms }}
           load: ${{ steps.cfg.outputs.load }}
-          push: ${{ inputs.publish }}
+          push: true
           no-cache: ${{ inputs.no-cache }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -353,6 +383,7 @@ jobs:
         run: |
           set -euo pipefail
           ref="$(printf '%s\n' "${TAGS}" | head -1)"
+          local_scan="false"
           if [ "${PUBLISH}" = "true" ]; then
             preferred="${GHCR}"
             if [ "${PUSH_GHCR}" != "true" ]; then
@@ -362,9 +393,21 @@ jobs:
             if [ -n "${match}" ]; then
               ref="${match}"
             fi
+          else
+            local_scan="true"
           fi
           echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-          echo "scan ref ${ref}"
+          echo "local=${local_scan}" >> "${GITHUB_OUTPUT}"
+          echo "scan ref ${ref} local=${local_scan}"
+
+      - name: Upload local image for scan
+        if: ${{ !inputs.publish && inputs.scan }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-image
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Update Docker Hub README
         if: ${{ inputs.publish && inputs.push-dockerhub && inputs.update-dockerhub-readme && vars.DOCKERHUB_USERNAME != '' && inputs.dockerhub-short-description != '' }}
@@ -401,8 +444,10 @@ jobs:
           SCAN_ONLY: ${{ inputs.scan-only }}
           IMAGE_REF: ${{ inputs.image-ref }}
           BUILD_REF: ${{ needs.build.outputs.scan-ref }}
+          SCAN_LOCAL: ${{ needs.build.outputs.scan-local }}
         run: |
           set -euo pipefail
+          local_scan="false"
           if [ "${SCAN_ONLY}" = "true" ]; then
             if [ -z "${IMAGE_REF}" ]; then
               echo "scan-only needs image-ref"
@@ -411,12 +456,30 @@ jobs:
             ref="${IMAGE_REF}"
           else
             ref="${BUILD_REF}"
+            if [ "${SCAN_LOCAL}" = "true" ]; then
+              local_scan="true"
+            fi
           fi
           echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-          echo "Scanning ${ref}"
+          echo "local=${local_scan}" >> "${GITHUB_OUTPUT}"
+          echo "Scanning ${ref} local=${local_scan}"
+
+      - name: Download local image
+        if: ${{ steps.image.outputs.local == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docker-image
+          path: ${{ runner.temp }}/docker-image
+
+      - name: Load local image
+        if: ${{ steps.image.outputs.local == 'true' }}
+        run: |
+          set -euo pipefail
+          docker load -i "${RUNNER_TEMP}/docker-image/image.tar"
+          docker image inspect "${{ steps.image.outputs.ref }}" >/dev/null
 
       - name: Log in to GHCR
-        if: ${{ startsWith(steps.image.outputs.ref, 'ghcr.io/') || (inputs.scan-only && inputs.login-ghcr-for-scan) }}
+        if: ${{ steps.image.outputs.local != 'true' && (startsWith(steps.image.outputs.ref, 'ghcr.io/') || (inputs.scan-only && inputs.login-ghcr-for-scan)) }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io

@@ -31,7 +31,7 @@ jobs:
 
 That SHA is the commit that added these workflows. After this lands, pin whatever commit you actually want. Don't point at `master`.
 
-Docker on a PR (build, load, scan, no push):
+Docker on a PR (build, load, scan the local image, no push). Leave `scan` at the default true. Don't skip it on PRs:
 
 ```yaml
   docker:
@@ -78,7 +78,7 @@ Required checks use the caller job name plus the reusable job name, e.g. `go / g
 ## Workflows
 
 * `.github/workflows/go-ci.yml` — gofmt, vet, `go test -race`, optional govulncheck and golangci-lint. Jobs: `go`, `golangci-lint`
-* `.github/workflows/docker.yml` — build, optional multi-arch publish to GHCR and Docker Hub, Trivy. Also `scan-only`. Jobs: `build`, `scan`
+* `.github/workflows/docker.yml` — build, optional multi-arch publish to GHCR and Docker Hub, Trivy. Unpublished builds upload a docker tar so `scan` can load it on the next runner. Published images are pulled from the registry. Also `scan-only`. Jobs: `build`, `scan`
 * `.github/workflows/image-scan.yml` — scheduled / manual Trivy of a published image. Job: `scan`
 * `.github/workflows/codeql.yml` — CodeQL. Job: `analyze`
 * `.github/workflows/release.yml` — GitHub Release from changelog or generated notes. Job: `release`
