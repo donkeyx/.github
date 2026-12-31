@@ -1,38 +1,49 @@
 name: Release
 
-# Shared GitHub Release for a v* tag. Uses CHANGELOG.md / Changelog.md when the
-# version heading exists, otherwise GitHub generated notes.
-# Job name stays `release`.
+# Shared GoReleaser release for a v* tag. Uses the caller repo's own
+# .goreleaser.yaml. CHANGELOG `## [version]` notes win when that heading
+# exists, otherwise GitHub generated notes. Docker image publish stays in
+# docker.yml: this workflow always skips goreleaser docker pipes.
+# PR config checks use goreleaser-check.yml so they stay contents: read.
+# Job names stay `release` and `attest`.
 
 on:
   workflow_call:
     inputs:
+      config:
+        description: GoReleaser config path. Empty lets goreleaser pick the default file.
+        type: string
+        default: ""
+      dist:
+        description: Dist directory goreleaser writes. Must match the repo config (default dist).
+        type: string
+        default: dist
       changelog:
         description: Changelog path. Empty tries CHANGELOG.md then Changelog.md.
         type: string
         default: ""
-      files:
-        description: Newline-separated artifact globs to attach. Empty attaches nothing.
+      name-template:
+        description: Release title. Placeholders {repo} {version} {tag}. Empty leaves the goreleaser default.
         type: string
         default: ""
-      build-command:
-        description: Optional command that produces the artifacts. Empty skips the step.
+      attest:
+        description: Attest release binaries with actions/attest-build-provenance. Turn off on private free-plan repos.
+        type: boolean
+        default: true
+      goreleaser-version:
+        description: GoReleaser version installed by goreleaser-action.
         type: string
-        default: ""
+        default: v2.20.7
       go-version-file:
-        description: Path to go.mod when setup-go is needed for the build command.
+        description: Path to go.mod for setup-go.
         type: string
         default: go.mod
-      setup-go:
-        description: Install Go before the build command.
-        type: boolean
-        default: false
       cache:
-        description: Enable the setup-go module cache.
+        description: Enable the setup-go module cache. Turn off when the module has no go.sum.
         type: boolean
         default: true
       working-directory:
-        description: Directory for the build command.
+        description: Directory to run GoReleaser in.
         type: string
         default: .
       environment:
@@ -57,19 +68,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
-        if: ${{ inputs.setup-go }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ inputs.go-version-file }}
           cache: ${{ inputs.cache }}
 
-      - name: Build artifacts
-        if: ${{ inputs.build-command != '' }}
-        working-directory: ${{ inputs.working-directory }}
-        run: ${{ inputs.build-command }}
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ inputs.goreleaser-version }}
+          install-only: true
 
       - name: Prepare release notes
         id: notes
@@ -90,7 +103,10 @@ jobs:
           : > release-notes.md
           if [ -n "${changelog}" ] && [ -f "${changelog}" ]; then
             awk -v ver="${version}" '
-              index($0, "## [" ver "]") == 1 { in_section=1; next }
+              function heading(line, want) {
+                return index(line, "## [" want "]") == 1
+              }
+              heading($0, ver) || heading($0, "v" ver) { in_section=1; next }
               in_section && index($0, "## [") == 1 { exit }
               in_section { print }
             ' "${changelog}" > release-notes.md
@@ -101,22 +117,185 @@ jobs:
             echo "source=generated" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Release from changelog
-        if: ${{ steps.notes.outputs.source == 'changelog' }}
-        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-        with:
-          draft: ${{ inputs.draft }}
-          body_path: release-notes.md
-          files: ${{ inputs.files }}
+      - name: Run GoReleaser
+        working-directory: ${{ inputs.working-directory }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFIG: ${{ inputs.config }}
+          DIST: ${{ inputs.dist }}
+          DRAFT: ${{ inputs.draft }}
+          NOTES_SOURCE: ${{ steps.notes.outputs.source }}
+        run: |
+          set -euo pipefail
+          args=(release --clean --skip=docker)
+          if [ -n "${CONFIG}" ]; then
+            args+=(-f "${CONFIG}")
+          fi
+          if [ "${DRAFT}" = "true" ]; then
+            args+=(--draft)
+          fi
+          if [ "${NOTES_SOURCE}" = "changelog" ]; then
+            notes="${GITHUB_WORKSPACE}/release-notes.md"
+            if [ "${PWD}" != "${GITHUB_WORKSPACE}" ]; then
+              notes="$(realpath --relative-to="${PWD}" "${GITHUB_WORKSPACE}/release-notes.md")"
+            fi
+            args+=(--release-notes="${notes}")
+          fi
+          goreleaser "${args[@]}"
+          if [ ! -d "${DIST}" ]; then
+            echo "missing dist directory ${DIST}"
+            exit 1
+          fi
 
-      - name: Release from generated notes
-        if: ${{ steps.notes.outputs.source == 'generated' }}
-        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-        with:
-          draft: ${{ inputs.draft }}
-          generate_release_notes: true
-          files: ${{ inputs.files }}
+      - name: Set release title and generated notes
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME_TEMPLATE: ${{ inputs.name-template }}
+          NOTES_SOURCE: ${{ steps.notes.outputs.source }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          if [ "${NOTES_SOURCE}" = "generated" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${tag}" \
+              --jq .body > generated-notes.md
+            gh release edit "${tag}" --notes-file generated-notes.md
+          fi
+          if [ -n "${NAME_TEMPLATE}" ]; then
+            name="${NAME_TEMPLATE}"
+            name="${name//\{repo\}/${repo}}"
+            name="${name//\{version\}/${version}}"
+            name="${name//\{tag\}/${tag}}"
+            gh release edit "${tag}" --title "${name}"
+          fi
+
+      - name: Write SHA256SUMS
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          DIST: ${{ inputs.dist }}
+        run: |
+          set -euo pipefail
+          python3 - "${DIST}" <<'PY'
+          import hashlib, json, os, sys
+
+          dist = sys.argv[1]
+          artifacts_path = os.path.join(dist, "artifacts.json")
+          if not os.path.isfile(artifacts_path):
+              sys.exit(f"missing {artifacts_path}")
+
+          with open(artifacts_path, encoding="utf-8") as fh:
+              artifacts = json.load(fh)
+
+          def kind(item):
+              return item.get("type") or ""
+
+          archives = [a for a in artifacts if kind(a) == "Archive" and a.get("path")]
+          binaries = [a for a in artifacts if kind(a) == "Binary" and a.get("path")]
+          chosen = archives or binaries
+          if not chosen:
+              sys.exit("no archive or binary artifacts to checksum")
+
+          rows = []
+          subjects = []
+          seen_names = set()
+          seen_paths = set()
+          dist_abs = os.path.abspath(dist)
+          for item in chosen:
+              path = item.get("path") or ""
+              name = item.get("name") or os.path.basename(path)
+              if path in seen_paths:
+                  continue
+              if not os.path.isfile(path):
+                  sys.exit(f"missing artifact {path or name}")
+              rel = os.path.relpath(os.path.abspath(path), dist_abs).replace("\\", "/")
+              if rel.startswith("../"):
+                  sys.exit(f"artifact {path} is outside {dist}")
+              if name in seen_names:
+                  sys.exit(f"duplicate artifact name {name}")
+              digest = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              rows.append(f"{digest.hexdigest()}  {name}")
+              subjects.append(rel)
+              seen_names.add(name)
+              seen_paths.add(path)
+
+          sums_path = os.path.join(dist, "SHA256SUMS")
+          with open(sums_path, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(rows) + "\n")
+          subjects.append("SHA256SUMS")
+          with open(os.path.join(dist, "attest-subjects.txt"), "w", encoding="utf-8") as fh:
+              fh.write("\n".join(subjects) + "\n")
+          print(f"wrote {sums_path} ({len(rows)} files)")
+          PY
+
+      - name: Upload SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIST: ${{ inputs.dist }}
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          gh release upload "${GITHUB_REF_NAME}" "${DIST}/SHA256SUMS" --clobber
+
+      - name: Upload dist for attest
+        if: ${{ inputs.attest }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: ${{ inputs.working-directory == '.' && inputs.dist || format('{0}/{1}', inputs.working-directory, inputs.dist) }}
+          if-no-files-found: error
+          retention-days: 1
+
+  attest:
+    name: attest
+    needs: release
+    if: ${{ inputs.attest }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Collect attest subjects
+        id: subjects
+        run: |
+          set -euo pipefail
+          if [ ! -f dist/attest-subjects.txt ]; then
+            echo "missing dist/attest-subjects.txt"
+            exit 1
+          fi
+          mapfile -t subjects < dist/attest-subjects.txt
+          if [ "${#subjects[@]}" -eq 0 ]; then
+            echo "no attest subjects"
+            exit 1
+          fi
+          {
+            echo "paths<<EOF"
+            for name in "${subjects[@]}"; do
+              [ -z "${name}" ] && continue
+              case "${name}" in
+                *..*) echo "bad attest subject ${name}"; exit 1 ;;
+              esac
+              if [ ! -f "dist/${name}" ]; then
+                echo "missing attest subject dist/${name}"
+                exit 1
+              fi
+              echo "dist/${name}"
+            done
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.subjects.outputs.paths }}

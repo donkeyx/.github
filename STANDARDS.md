@@ -34,6 +34,15 @@ This is the short list I actually follow across the donkeyx repos.
 * `govulncheck` on the services that already run it
 * CodeQL on the Go repos, including a weekly schedule
 
+## Releases
+
+* tag releases use the shared `release.yml` and the repo's own `.goreleaser.yaml`
+* PR config checks use `goreleaser-check.yml` with `contents: read`
+* attach `SHA256SUMS` on the GitHub Release
+* attest the release binaries unless the repo is private on the free plan
+* image publish stays on `docker.yml`. don't also push images from GoReleaser
+* changelog notes come from a `## [version]` heading when that section exists. `## [vversion]` is fine too
+
 ## Renovate
 
 * extend `github>donkeyx/.github`
