@@ -63,6 +63,9 @@ on:
       DOCKERHUB_TOKEN:
         description: Docker Hub access token. Optional if Docker Hub retag is off or vars.DOCKERHUB_USERNAME is empty.
         required: false
+      RELEASE_TAG_TOKEN:
+        description: Optional token for creating the final git tag. Needed when the rc commit's workflow files differ from the default branch, since GITHUB_TOKEN gets a 403 there. Falls back to GITHUB_TOKEN.
+        required: false
     outputs:
       tag:
         description: Final git tag, e.g. v2.3.0.
@@ -298,8 +301,28 @@ jobs:
             exit 1
           fi
 
+          # read the whole inspect output before parsing. piping straight into
+          # awk '{...; exit}' closes the pipe early, buildx dies on SIGPIPE and
+          # docker exits 255 with nothing on stderr.
           inspect_digest() {
-            docker buildx imagetools inspect "$1" | awk '/^Digest:/ { print $2; exit }'
+            local ref="$1" out="" n
+            for n in 1 2 3; do
+              if out="$(docker buildx imagetools inspect "${ref}" 2>&1)"; then
+                awk '/^Digest:/ { print $2; exit }' <<<"${out}"
+                return 0
+              fi
+              echo "inspect ${ref} failed (try ${n}): ${out}" >&2
+              sleep $((n * 5))
+            done
+            return 1
+          }
+
+          # quiet probe for tags that might not exist yet. prints nothing if missing.
+          probe_digest() {
+            local out
+            if out="$(docker buildx imagetools inspect "$1" 2>/dev/null)"; then
+              awk '/^Digest:/ { print $2; exit }' <<<"${out}"
+            fi
           }
 
           major="${VERSION%%.*}"
@@ -314,9 +337,8 @@ jobs:
           retag_one() {
             local image="$1"
             local src="${image}:${RC_TAG}"
-            local got
-            got="$(inspect_digest "${src}")"
-            if [ -z "${got}" ]; then
+            local got t dest
+            if ! got="$(inspect_digest "${src}")" || [ -z "${got}" ]; then
               echo "could not read digest for ${src}"
               exit 1
             fi
@@ -327,19 +349,33 @@ jobs:
               echo "digest mismatch: ${digest} vs ${got} on ${src}"
               exit 1
             fi
+
             local args=()
-            local t
             for t in "${tags[@]}"; do
-              args+=(-t "${image}:${t}")
+              dest="$(probe_digest "${image}:${t}")"
+              if [ "${dest}" = "${got}" ]; then
+                echo "${image}:${t} already at ${got}"
+              else
+                echo "${image}:${t} is ${dest:-missing}, retagging"
+                args+=(-t "${image}:${t}")
+              fi
             done
-            docker buildx imagetools create "${args[@]}" "${image}@${got}"
+            if [ "${#args[@]}" -gt 0 ]; then
+              docker buildx imagetools create "${args[@]}" "${image}@${got}"
+            else
+              echo "all ${image} tags already at ${got}, nothing to push"
+            fi
+
             for t in "${tags[@]}"; do
-              local dest
-              dest="$(inspect_digest "${image}:${t}")"
+              if ! dest="$(inspect_digest "${image}:${t}")"; then
+                echo "could not read digest for ${image}:${t}"
+                exit 1
+              fi
               if [ "${dest}" != "${got}" ]; then
                 echo "${image}:${t} is ${dest}, want ${got}"
                 exit 1
               fi
+              echo "verified ${image}:${t} at ${got}"
             done
           }
 
@@ -360,7 +396,11 @@ jobs:
 
       - name: Create final git tag
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_TOKEN can't create a ref on a commit whose workflow files
+          # differ from the default branch (403). pass RELEASE_TAG_TOKEN to
+          # cover that, or pre-create the tag at the rc commit.
+          GH_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN || secrets.GITHUB_TOKEN }}
+          HAS_TAG_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN != '' }}
           TAG: ${{ steps.ids.outputs.tag }}
           RC_TAG: ${{ steps.ids.outputs.rc-tag }}
           SHA: ${{ steps.ids.outputs.sha }}
@@ -377,9 +417,14 @@ jobs:
           # GITHUB_TOKEN tag pushes do not start workflows. release.yml and
           # docker.yml still skip a vX.Y.Z tag when a matching rc exists, in
           # case a PAT push does fire them.
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+          if ! gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
             -f ref="refs/tags/${TAG}" \
-            -f sha="${SHA}"
+            -f sha="${SHA}"; then
+            if [ "${HAS_TAG_TOKEN}" != "true" ]; then
+              echo "::error::could not create ${TAG} with GITHUB_TOKEN. if the rc commit's workflow files differ from the default branch GitHub refuses it. pass a RELEASE_TAG_TOKEN secret (contents + workflows write), or create ${TAG} at ${SHA} by hand and rerun"
+            fi
+            exit 1
+          fi
           echo "created ${TAG} at ${SHA} from ${RC_TAG}"
 
       - name: Publish final GitHub Release
