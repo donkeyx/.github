@@ -236,6 +236,16 @@ jobs:
             gh release edit "${tag}" --title "${name}"
           fi
 
+      - name: Fetch shared release scripts
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-release-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Write SHA256SUMS
         if: ${{ steps.gate.outputs.skip != 'true' }}
         working-directory: ${{ inputs.working-directory }}
@@ -243,60 +253,8 @@ jobs:
           DIST: ${{ inputs.dist }}
         run: |
           set -euo pipefail
-          python3 - "${DIST}" <<'PY'
-          import hashlib, json, os, sys
-
-          dist = sys.argv[1]
-          artifacts_path = os.path.join(dist, "artifacts.json")
-          if not os.path.isfile(artifacts_path):
-              sys.exit(f"missing {artifacts_path}")
-
-          with open(artifacts_path, encoding="utf-8") as fh:
-              artifacts = json.load(fh)
-
-          def kind(item):
-              return item.get("type") or ""
-
-          archives = [a for a in artifacts if kind(a) == "Archive" and a.get("path")]
-          binaries = [a for a in artifacts if kind(a) == "Binary" and a.get("path")]
-          chosen = archives or binaries
-          if not chosen:
-              sys.exit("no archive or binary artifacts to checksum")
-
-          rows = []
-          subjects = []
-          seen_names = set()
-          seen_paths = set()
-          dist_abs = os.path.abspath(dist)
-          for item in chosen:
-              path = item.get("path") or ""
-              name = item.get("name") or os.path.basename(path)
-              if path in seen_paths:
-                  continue
-              if not os.path.isfile(path):
-                  sys.exit(f"missing artifact {path or name}")
-              rel = os.path.relpath(os.path.abspath(path), dist_abs).replace("\\", "/")
-              if rel.startswith("../"):
-                  sys.exit(f"artifact {path} is outside {dist}")
-              if name in seen_names:
-                  sys.exit(f"duplicate artifact name {name}")
-              digest = hashlib.sha256()
-              with open(path, "rb") as fh:
-                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-                      digest.update(chunk)
-              rows.append(f"{digest.hexdigest()}  {name}")
-              subjects.append(rel)
-              seen_names.add(name)
-              seen_paths.add(path)
-
-          sums_path = os.path.join(dist, "SHA256SUMS")
-          with open(sums_path, "w", encoding="utf-8") as fh:
-              fh.write("\n".join(rows) + "\n")
-          subjects.append("SHA256SUMS")
-          with open(os.path.join(dist, "attest-subjects.txt"), "w", encoding="utf-8") as fh:
-              fh.write("\n".join(subjects) + "\n")
-          print(f"wrote {sums_path} ({len(rows)} files)")
-          PY
+          # same script the goreleaser-check dry-run uses, from this workflow's own commit
+          python3 "${GITHUB_WORKSPACE}/.shared-release-scripts/.github/scripts/release-assets.py" "${DIST}"
 
       - name: Upload SHA256SUMS
         if: ${{ steps.gate.outputs.skip != 'true' }}
