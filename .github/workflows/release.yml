@@ -156,7 +156,7 @@ jobs:
               fi
             done
           fi
-          : > release-notes.md
+          : > "${RUNNER_TEMP}/release-notes.md"
           if [ -n "${changelog}" ] && [ -f "${changelog}" ]; then
             awk -v ver="${version}" '
               function heading(line, want) {
@@ -165,9 +165,9 @@ jobs:
               heading($0, ver) || heading($0, "v" ver) { in_section=1; next }
               in_section && index($0, "## [") == 1 { exit }
               in_section { print }
-            ' "${changelog}" > release-notes.md
+            ' "${changelog}" > "${RUNNER_TEMP}/release-notes.md"
           fi
-          if [ -s release-notes.md ]; then
+          if [ -s "${RUNNER_TEMP}/release-notes.md" ]; then
             echo "source=changelog" >> "${GITHUB_OUTPUT}"
           else
             echo "source=generated" >> "${GITHUB_OUTPUT}"
@@ -192,11 +192,8 @@ jobs:
             args+=(--draft)
           fi
           if [ "${NOTES_SOURCE}" = "changelog" ]; then
-            notes="${GITHUB_WORKSPACE}/release-notes.md"
-            if [ "${PWD}" != "${GITHUB_WORKSPACE}" ]; then
-              notes="$(realpath --relative-to="${PWD}" "${GITHUB_WORKSPACE}/release-notes.md")"
-            fi
-            args+=(--release-notes="${notes}")
+            # keep the notes out of the checkout, goreleaser bails on a dirty tree
+            args+=(--release-notes="${RUNNER_TEMP}/release-notes.md")
           fi
           goreleaser "${args[@]}"
           if [ ! -d "${DIST}" ]; then
@@ -228,8 +225,8 @@ jobs:
           if [ "${NOTES_SOURCE}" = "generated" ]; then
             gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
               -f tag_name="${tag}" \
-              --jq .body > generated-notes.md
-            gh release edit "${tag}" --notes-file generated-notes.md
+              --jq .body > "${RUNNER_TEMP}/generated-notes.md"
+            gh release edit "${tag}" --notes-file "${RUNNER_TEMP}/generated-notes.md"
           fi
           if [ -n "${NAME_TEMPLATE}" ]; then
             name="${NAME_TEMPLATE}"
