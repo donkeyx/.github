@@ -73,7 +73,43 @@ CodeQL:
     uses: donkeyx/.github/.github/workflows/codeql.yml@ff000a606309d57013c5ac416d1defee443d0103
 ```
 
-Required checks use the caller job name plus the reusable job name, e.g. `go / go`, `docker / build`, `docker / scan`, `codeql / analyze`.
+GoReleaser check on a PR. Keep this read-only:
+
+```yaml
+  goreleaser-check:
+    permissions:
+      contents: read
+    uses: donkeyx/.github/.github/workflows/goreleaser-check.yml@fa9e73bb7829852851b272ba87e3e0445d010841
+    with:
+      cache: false
+```
+
+Tag release. The repo needs its own `.goreleaser.yaml`. Image publish stays on `docker.yml`. `GITHUB_TOKEN` is enough; there is no extra secret.
+
+```yaml
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: donkeyx/.github/.github/workflows/release.yml@fa9e73bb7829852851b272ba87e3e0445d010841
+    with:
+      cache: false
+      name-template: "{repo} {version}"
+```
+
+Private free-plan repos can't do artifact attestations. Set `attest: false`. GitHub still validates the skipped `attest` job up front, so those callers still grant `id-token: write` and `attestations: write`. The job does not run.
+
+Required checks use the caller job name plus the reusable job name, e.g. `go / go`, `docker / build`, `docker / scan`, `codeql / analyze`, `goreleaser-check / check`, `release / release`.
 
 ## Workflows
 
@@ -81,7 +117,8 @@ Required checks use the caller job name plus the reusable job name, e.g. `go / g
 * `.github/workflows/docker.yml` — build, optional multi-arch publish to GHCR and Docker Hub, Trivy. Unpublished builds upload a docker tar so `scan` can load it on the next runner. Published images are pulled from the registry. Also `scan-only`. Jobs: `build`, `scan`
 * `.github/workflows/image-scan.yml` — scheduled / manual Trivy of a published image. Job: `scan`
 * `.github/workflows/codeql.yml` — CodeQL. Job: `analyze`
-* `.github/workflows/release.yml` — GitHub Release from changelog or generated notes. Job: `release`
+* `.github/workflows/goreleaser-check.yml` — `goreleaser check` for PRs. Job: `check`
+* `.github/workflows/release.yml` — GoReleaser GitHub Release, `SHA256SUMS`, optional build provenance attestations. Jobs: `release`, `attest`
 
 Go CI inputs: `go-version-file`, `working-directory`, `cache`, `gofmt`, `vet`, `test-args`, `build-command`, `govulncheck`, `govulncheck-version`, `golangci-lint`, `golangci-lint-version`.
 
@@ -91,7 +128,9 @@ Image scan inputs: `image-ref`, `login-ghcr`, `upload-sarif`, `fail-on-critical`
 
 CodeQL inputs: `languages`, `go-version-file`, `setup-go`, `cache`, `build-command`, `working-directory`.
 
-Release inputs: `changelog`, `files`, `build-command`, `go-version-file`, `setup-go`, `cache`, `working-directory`, `environment`, `draft`.
+GoReleaser check inputs: `config`, `goreleaser-version`, `go-version-file`, `cache`, `working-directory`.
+
+Release inputs: `config`, `dist`, `changelog`, `name-template`, `attest`, `goreleaser-version`, `go-version-file`, `cache`, `working-directory`, `environment`, `draft`. No extra secrets.
 
 ## Renovate
 
@@ -105,6 +144,6 @@ Keep repo-specific bits after that (custom managers, ignore this project's own i
 
 ## What stays in the caller
 
-Repo-only jobs stay local: dead-drop WASM/browser/helm/deploy, tcp-wait GoReleaser, cluster-utils smoke script, investment-helper production deploy. Call the shared bits, keep the rest.
+Repo-only jobs stay local: dead-drop WASM/browser/helm/deploy, cluster-utils smoke script, investment-helper production deploy. CLI binaries and GitHub Releases go through `release.yml`. Image publish stays on `docker.yml`.
 
 See [STANDARDS.md](STANDARDS.md).

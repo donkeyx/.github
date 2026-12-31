@@ -1,0 +1,73 @@
+name: GoReleaser check
+
+# Read-only GoReleaser config check for pull requests.
+# Lives in its own workflow so callers do not have to grant release
+# write permissions. GitHub validates every nested job up front, even
+# when `if:` would skip it.
+# Job name stays `check`.
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: GoReleaser config path. Empty lets goreleaser pick the default file.
+        type: string
+        default: ""
+      goreleaser-version:
+        description: GoReleaser version installed by goreleaser-action.
+        type: string
+        default: v2.20.7
+      go-version-file:
+        description: Path to go.mod for setup-go.
+        type: string
+        default: go.mod
+      cache:
+        description: Enable the setup-go module cache. Turn off when the module has no go.sum.
+        type: boolean
+        default: true
+      working-directory:
+        description: Directory to run GoReleaser in.
+        type: string
+        default: .
+
+permissions: {}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+          cache: ${{ inputs.cache }}
+
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ inputs.goreleaser-version }}
+          install-only: true
+
+      - name: Check GoReleaser config
+        env:
+          CONFIG: ${{ inputs.config }}
+        run: |
+          set -euo pipefail
+          args=(check --verbose)
+          if [ -n "${CONFIG}" ]; then
+            args+=(-f "${CONFIG}")
+          fi
+          goreleaser "${args[@]}"
