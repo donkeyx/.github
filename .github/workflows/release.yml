@@ -1,0 +1,122 @@
+name: Release
+
+# Shared GitHub Release for a v* tag. Uses CHANGELOG.md / Changelog.md when the
+# version heading exists, otherwise GitHub generated notes.
+# Job name stays `release`.
+
+on:
+  workflow_call:
+    inputs:
+      changelog:
+        description: Changelog path. Empty tries CHANGELOG.md then Changelog.md.
+        type: string
+        default: ""
+      files:
+        description: Newline-separated artifact globs to attach. Empty attaches nothing.
+        type: string
+        default: ""
+      build-command:
+        description: Optional command that produces the artifacts. Empty skips the step.
+        type: string
+        default: ""
+      go-version-file:
+        description: Path to go.mod when setup-go is needed for the build command.
+        type: string
+        default: go.mod
+      setup-go:
+        description: Install Go before the build command.
+        type: boolean
+        default: false
+      cache:
+        description: Enable the setup-go module cache.
+        type: boolean
+        default: true
+      working-directory:
+        description: Directory for the build command.
+        type: string
+        default: .
+      environment:
+        description: GitHub Environment for the release job. Empty skips the environment.
+        type: string
+        default: ""
+      draft:
+        description: Create a draft release.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: ${{ inputs.setup-go }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+          cache: ${{ inputs.cache }}
+
+      - name: Build artifacts
+        if: ${{ inputs.build-command != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: ${{ inputs.build-command }}
+
+      - name: Prepare release notes
+        id: notes
+        env:
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          changelog="${CHANGELOG}"
+          if [ -z "${changelog}" ]; then
+            for candidate in CHANGELOG.md Changelog.md; do
+              if [ -f "${candidate}" ]; then
+                changelog="${candidate}"
+                break
+              fi
+            done
+          fi
+          : > release-notes.md
+          if [ -n "${changelog}" ] && [ -f "${changelog}" ]; then
+            awk -v ver="${version}" '
+              index($0, "## [" ver "]") == 1 { in_section=1; next }
+              in_section && index($0, "## [") == 1 { exit }
+              in_section { print }
+            ' "${changelog}" > release-notes.md
+          fi
+          if [ -s release-notes.md ]; then
+            echo "source=changelog" >> "${GITHUB_OUTPUT}"
+          else
+            echo "source=generated" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Release from changelog
+        if: ${{ steps.notes.outputs.source == 'changelog' }}
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          draft: ${{ inputs.draft }}
+          body_path: release-notes.md
+          files: ${{ inputs.files }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release from generated notes
+        if: ${{ steps.notes.outputs.source == 'generated' }}
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          draft: ${{ inputs.draft }}
+          generate_release_notes: true
+          files: ${{ inputs.files }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

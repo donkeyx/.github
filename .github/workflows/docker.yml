@@ -1,0 +1,472 @@
+name: Docker
+
+# Shared image build, optional publish to GHCR and Docker Hub, then Trivy.
+# PRs should leave publish false so the job stays read-only.
+# Set scan-only true to scan a published image on a schedule.
+# Job names stay `build` and `scan`.
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        description: Docker build context.
+        type: string
+        default: .
+      dockerfile:
+        description: Path to the Dockerfile.
+        type: string
+        default: Dockerfile
+      ghcr-image:
+        description: GHCR image name. Empty uses ghcr.io/<owner>/<repo>.
+        type: string
+        default: ""
+      dockerhub-image:
+        description: Docker Hub image name without the registry. Empty uses <owner>/<repo>.
+        type: string
+        default: ""
+      push-ghcr:
+        description: Include GHCR in the image list and log in when publishing.
+        type: boolean
+        default: true
+      push-dockerhub:
+        description: Include Docker Hub in the image list and log in when publishing.
+        type: boolean
+        default: true
+      publish:
+        description: Push the image. Leave false on pull requests.
+        type: boolean
+        default: false
+      platforms:
+        description: Build platforms. Empty means amd64 on PRs / when not publishing, amd64+arm64 when publishing.
+        type: string
+        default: ""
+      load:
+        description: Load the image into the local daemon. Empty means true when not publishing.
+        type: string
+        default: ""
+      no-cache:
+        description: Skip the layer cache. Use this on weekly rebuilds so apk upgrade picks up fixes.
+        type: boolean
+        default: false
+      provenance:
+        description: Provenance attestation. Empty means mode=max when publishing, false otherwise.
+        type: string
+        default: ""
+      sbom:
+        description: Attach an SBOM. Empty means true when publishing, false otherwise.
+        type: string
+        default: ""
+      build-args:
+        description: Newline-separated build args, e.g. VERSION=1.2.3
+        type: string
+        default: ""
+      tags:
+        description: docker/metadata-action tag rules. Empty uses the shared default set.
+        type: string
+        default: ""
+      environment:
+        description: GitHub Environment that holds registry credentials. Empty skips the environment.
+        type: string
+        default: ci
+      smoke-run:
+        description: Optional shell script after a local load. IMAGE is set to the first tag.
+        type: string
+        default: ""
+      require-nonroot:
+        description: After a local load, fail if the image USER is root or empty.
+        type: boolean
+        default: true
+      require-digest-pin:
+        description: Fail if a FROM line in the Dockerfile is not pinned to a digest.
+        type: boolean
+        default: true
+      update-dockerhub-readme:
+        description: Push README.md to Docker Hub after a publish.
+        type: boolean
+        default: true
+      dockerhub-short-description:
+        description: Docker Hub short description. Empty skips the README update even if update-dockerhub-readme is true.
+        type: string
+        default: ""
+      scan:
+        description: Run Trivy after the build.
+        type: boolean
+        default: true
+      scan-only:
+        description: Skip the build and scan image-ref.
+        type: boolean
+        default: false
+      image-ref:
+        description: Image to scan when scan-only is true.
+        type: string
+        default: ""
+      login-ghcr-for-scan:
+        description: Log in to GHCR before a scan-only pull.
+        type: boolean
+        default: false
+      upload-sarif:
+        description: Upload Trivy SARIF to code scanning.
+        type: boolean
+        default: true
+      fail-on-critical:
+        description: Fail Trivy on CRITICAL findings.
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_TOKEN:
+        description: Docker Hub access token. Optional if Docker Hub publish is off or vars.DOCKERHUB_USERNAME is empty.
+        required: false
+    outputs:
+      tags:
+        description: Tags produced by docker/metadata-action.
+        value: ${{ jobs.build.outputs.tags }}
+      scan-ref:
+        description: Image ref that Trivy scanned, or would scan.
+        value: ${{ jobs.build.outputs.scan-ref }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    if: ${{ !inputs.scan-only }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      scan-ref: ${{ steps.scanref.outputs.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Dockerfile pins
+        if: ${{ inputs.require-digest-pin }}
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "${DOCKERFILE}" ]; then
+            echo "missing ${DOCKERFILE}"
+            exit 1
+          fi
+          bad=0
+          while IFS= read -r line; do
+            case "${line}" in
+              FROM\ *|from\ *)
+                case "${line}" in
+                  *@sha256:*) ;;
+                  FROM\ scratch|FROM\ scratch\ *|from\ scratch|from\ scratch\ *) ;;
+                  *)
+                    echo "FROM is not digest-pinned: ${line}"
+                    bad=1
+                    ;;
+                esac
+                ;;
+            esac
+          done < "${DOCKERFILE}"
+          exit "${bad}"
+
+      - name: Resolve image names and build flags
+        id: cfg
+        env:
+          GHCR_IMAGE: ${{ inputs.ghcr-image }}
+          DOCKERHUB_IMAGE: ${{ inputs.dockerhub-image }}
+          PUSH_GHCR: ${{ inputs.push-ghcr }}
+          PUSH_DOCKERHUB: ${{ inputs.push-dockerhub }}
+          PUBLISH: ${{ inputs.publish }}
+          PLATFORMS: ${{ inputs.platforms }}
+          LOAD: ${{ inputs.load }}
+          PROVENANCE: ${{ inputs.provenance }}
+          SBOM: ${{ inputs.sbom }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          set -euo pipefail
+          ghcr="${GHCR_IMAGE}"
+          hub="${DOCKERHUB_IMAGE}"
+          if [ -z "${ghcr}" ]; then
+            ghcr="ghcr.io/${GITHUB_REPOSITORY}"
+          fi
+          if [ -z "${hub}" ]; then
+            hub="${GITHUB_REPOSITORY}"
+          fi
+          images=""
+          if [ "${PUSH_GHCR}" = "true" ]; then
+            images="${ghcr}"
+          fi
+          if [ "${PUSH_DOCKERHUB}" = "true" ]; then
+            if [ -n "${images}" ]; then
+              images="${images}"$'\n'"docker.io/${hub}"
+            else
+              images="docker.io/${hub}"
+            fi
+          fi
+          if [ -z "${images}" ]; then
+            echo "need push-ghcr or push-dockerhub"
+            exit 1
+          fi
+          platforms="${PLATFORMS}"
+          if [ -z "${platforms}" ]; then
+            if [ "${PUBLISH}" = "true" ]; then
+              platforms="linux/amd64,linux/arm64"
+            else
+              platforms="linux/amd64"
+            fi
+          fi
+          load="${LOAD}"
+          if [ -z "${load}" ]; then
+            if [ "${PUBLISH}" = "true" ]; then
+              load="false"
+            else
+              load="true"
+            fi
+          fi
+          provenance="${PROVENANCE}"
+          if [ -z "${provenance}" ]; then
+            if [ "${PUBLISH}" = "true" ]; then
+              provenance="mode=max"
+            else
+              provenance="false"
+            fi
+          fi
+          sbom="${SBOM}"
+          if [ -z "${sbom}" ]; then
+            if [ "${PUBLISH}" = "true" ]; then
+              sbom="true"
+            else
+              sbom="false"
+            fi
+          fi
+          tags="${TAGS}"
+          if [ -z "${tags}" ]; then
+            tags="$(cat <<'EOF'
+          type=sha
+          type=ref,event=branch
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=raw,value=latest,enable={{is_default_branch}}
+          EOF
+          )"
+          fi
+          {
+            echo "ghcr=${ghcr}"
+            echo "hub=${hub}"
+            echo "platforms=${platforms}"
+            echo "load=${load}"
+            echo "provenance=${provenance}"
+            echo "sbom=${sbom}"
+            echo "images<<EOF"
+            echo "${images}"
+            echo "EOF"
+            echo "tags<<EOF"
+            echo "${tags}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.cfg.outputs.images }}
+          tags: ${{ steps.cfg.outputs.tags }}
+
+      - name: Set up QEMU
+        if: ${{ contains(steps.cfg.outputs.platforms, 'arm64') }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        if: ${{ inputs.publish && inputs.push-dockerhub && vars.DOCKERHUB_USERNAME != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        if: ${{ inputs.publish && inputs.push-ghcr }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ steps.cfg.outputs.platforms }}
+          load: ${{ steps.cfg.outputs.load }}
+          push: ${{ inputs.publish }}
+          no-cache: ${{ inputs.no-cache }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ inputs.build-args }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: ${{ steps.cfg.outputs.provenance }}
+          sbom: ${{ steps.cfg.outputs.sbom }}
+
+      - name: Check non-root USER
+        if: ${{ inputs.require-nonroot && steps.cfg.outputs.load == 'true' }}
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          img="$(printf '%s\n' "${TAGS}" | head -1)"
+          user="$(docker inspect --format '{{.Config.User}}' "${img}")"
+          echo "USER=${user}"
+          case "${user}" in
+            ""|0|root|0:0|root:root)
+              echo "image runs as root"
+              exit 1
+              ;;
+          esac
+
+      - name: Smoke
+        if: ${{ inputs.smoke-run != '' && steps.cfg.outputs.load == 'true' }}
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          SMOKE_RUN: ${{ inputs.smoke-run }}
+        run: |
+          set -euo pipefail
+          IMAGE="$(printf '%s\n' "${TAGS}" | head -1)"
+          export IMAGE
+          echo "testing ${IMAGE}"
+          bash -c "${SMOKE_RUN}"
+
+      - name: Pick scan ref
+        id: scanref
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          GHCR: ${{ steps.cfg.outputs.ghcr }}
+          HUB: ${{ steps.cfg.outputs.hub }}
+          PUBLISH: ${{ inputs.publish }}
+          PUSH_GHCR: ${{ inputs.push-ghcr }}
+        run: |
+          set -euo pipefail
+          ref="$(printf '%s\n' "${TAGS}" | head -1)"
+          if [ "${PUBLISH}" = "true" ]; then
+            preferred="${GHCR}"
+            if [ "${PUSH_GHCR}" != "true" ]; then
+              preferred="docker.io/${HUB}"
+            fi
+            match="$(printf '%s\n' "${TAGS}" | grep -E "^${preferred}:" | head -1 || true)"
+            if [ -n "${match}" ]; then
+              ref="${match}"
+            fi
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+          echo "scan ref ${ref}"
+
+      - name: Update Docker Hub README
+        if: ${{ inputs.publish && inputs.push-dockerhub && inputs.update-dockerhub-readme && vars.DOCKERHUB_USERNAME != '' && inputs.dockerhub-short-description != '' }}
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@19aa72802ae6730a0c3106ae5a7927a91d2177d4 # v5.0.1
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ steps.cfg.outputs.hub }}
+          short-description: ${{ inputs.dockerhub-short-description }}
+          readme-filepath: ./README.md
+
+  scan:
+    name: scan
+    needs: build
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        (
+          inputs.scan-only ||
+          (inputs.scan && needs.build.result == 'success')
+        )
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Resolve image to scan
+        id: image
+        env:
+          SCAN_ONLY: ${{ inputs.scan-only }}
+          IMAGE_REF: ${{ inputs.image-ref }}
+          BUILD_REF: ${{ needs.build.outputs.scan-ref }}
+        run: |
+          set -euo pipefail
+          if [ "${SCAN_ONLY}" = "true" ]; then
+            if [ -z "${IMAGE_REF}" ]; then
+              echo "scan-only needs image-ref"
+              exit 1
+            fi
+            ref="${IMAGE_REF}"
+          else
+            ref="${BUILD_REF}"
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+          echo "Scanning ${ref}"
+
+      - name: Log in to GHCR
+        if: ${{ startsWith(steps.image.outputs.ref, 'ghcr.io/') || (inputs.scan-only && inputs.login-ghcr-for-scan) }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.ref }}
+          format: ${{ inputs.upload-sarif && 'sarif' || 'table' }}
+          output: ${{ inputs.upload-sarif && 'trivy-image.sarif' || 'trivy-image.txt' }}
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Summarise findings
+        if: ${{ inputs.upload-sarif }}
+        run: |
+          python3 - <<'PY'
+          import collections, json
+          runs = json.load(open("trivy-image.sarif")).get("runs", [])
+          sev = {}
+          for run in runs:
+              for rule in run.get("tool", {}).get("driver", {}).get("rules", []):
+                  sev[rule["id"]] = rule.get("properties", {}).get("security-severity")
+          counts = collections.Counter()
+          for run in runs:
+              for res in run.get("results", []):
+                  s = float(sev.get(res.get("ruleId"), 0) or 0)
+                  counts["CRITICAL" if s >= 9 else "HIGH" if s >= 7 else "OTHER"] += 1
+          print(f"critical: {counts['CRITICAL']}, high: {counts['HIGH']}")
+          PY
+
+      - name: Upload SARIF to code scanning
+        if: ${{ inputs.upload-sarif }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: Fail on critical findings
+        if: ${{ inputs.fail-on-critical }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.ref }}
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

@@ -1,0 +1,115 @@
+name: Image scan
+
+# Trivy scan of a published image. Findings go to code scanning under the
+# "trivy-image" category when upload-sarif is true. Private repos without
+# code scanning can set upload-sarif false and read the table in the job log.
+
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        description: Image to scan, including tag or digest.
+        type: string
+        required: true
+      login-ghcr:
+        description: Log in to ghcr.io with GITHUB_TOKEN before pulling.
+        type: boolean
+        default: false
+      upload-sarif:
+        description: Upload SARIF to GitHub code scanning.
+        type: boolean
+        default: true
+      fail-on-critical:
+        description: Fail the job when Trivy reports a CRITICAL finding.
+        type: boolean
+        default: false
+      severity:
+        description: Trivy severity filter.
+        type: string
+        default: CRITICAL,HIGH
+      ignore-unfixed:
+        description: Ignore findings that do not have a fix yet.
+        type: boolean
+        default: true
+      category:
+        description: Code scanning category for the SARIF upload.
+        type: string
+        default: trivy-image
+
+permissions: {}
+
+jobs:
+  scan:
+    name: scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Log in to GHCR
+        if: ${{ inputs.login-ghcr }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ inputs.image-ref }}
+          format: ${{ inputs.upload-sarif && 'sarif' || 'table' }}
+          output: ${{ inputs.upload-sarif && 'trivy-image.sarif' || '' }}
+          severity: ${{ inputs.severity }}
+          limit-severities-for-sarif: true
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          exit-code: "0"
+
+      - name: Summarise findings
+        if: ${{ inputs.upload-sarif }}
+        run: |
+          python3 - <<'PY'
+          import collections, json
+          runs = json.load(open("trivy-image.sarif")).get("runs", [])
+          sev = {}
+          for run in runs:
+              for rule in run.get("tool", {}).get("driver", {}).get("rules", []):
+                  sev[rule["id"]] = rule.get("properties", {}).get("security-severity")
+          counts = collections.Counter()
+          for run in runs:
+              for res in run.get("results", []):
+                  s = float(sev.get(res.get("ruleId"), 0) or 0)
+                  counts["CRITICAL" if s >= 9 else "HIGH" if s >= 7 else "OTHER"] += 1
+          print(f"critical: {counts['CRITICAL']}, high: {counts['HIGH']}")
+          PY
+
+      - name: Print table
+        if: ${{ !inputs.upload-sarif }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ inputs.image-ref }}
+          format: table
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          exit-code: "0"
+
+      - name: Upload SARIF to code scanning
+        if: ${{ inputs.upload-sarif }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: ${{ inputs.category }}
+
+      - name: Fail on critical findings
+        if: ${{ inputs.fail-on-critical }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ inputs.image-ref }}
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          exit-code: "1"

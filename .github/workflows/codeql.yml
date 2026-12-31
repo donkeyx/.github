@@ -1,0 +1,77 @@
+name: CodeQL
+
+# Shared CodeQL analysis. Default language is Go.
+# Job name stays `analyze` so callers can require `CodeQL / analyze`.
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: JSON array of CodeQL languages, e.g. ["go"] or ["go","javascript"].
+        type: string
+        default: '["go"]'
+      go-version-file:
+        description: Path to go.mod for the optional Go setup before autobuild.
+        type: string
+        default: go.mod
+      setup-go:
+        description: Install Go before CodeQL autobuild. Needed for Go modules.
+        type: boolean
+        default: true
+      cache:
+        description: Enable the setup-go module cache.
+        type: boolean
+        default: true
+      build-command:
+        description: Optional command after autobuild. Empty skips the step.
+        type: string
+        default: ""
+      working-directory:
+        description: Directory for the optional build-command.
+        type: string
+        default: .
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: analyze
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.languages) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: ${{ inputs.setup-go && matrix.language == 'go' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+          cache: ${{ inputs.cache }}
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+      - name: Build
+        if: ${{ inputs.build-command != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: ${{ inputs.build-command }}
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
