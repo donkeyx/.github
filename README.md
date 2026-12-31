@@ -157,6 +157,8 @@ Private free-plan repos can't do artifact attestations. Set `attest: false` on b
 
 Docker-only repos set `github-release: false` and `copy-assets: false` on promote if there is no rc GitHub Release. They still retag the image and create the git tag.
 
+GitHub won't let `GITHUB_TOKEN` create the final tag if the rc commit's workflow files differ from master, which happens any time you bump a pin between the rc and the promote. You get a 403. Either pass an optional `RELEASE_TAG_TOKEN` secret (fine-grained, contents + workflows write on the repo) or just create `vX.Y.Z` at the rc commit yourself and rerun. Promote is fine with a tag that's already there as long as it's on the rc commit, and the image retag skips tags already on the rc digest, so reruns are safe.
+
 If a caller passes its own `tags:` list to `docker.yml`, rc publishes ignore that list and use the rc-only set. That stops a custom `latest` rule from moving `latest` on an rc tag.
 
 Pushes to `master` (and `release/*`, and the weekly rebuilds) only publish the branch name and `sha-<short>` image tags. They don't move `latest` anymore, even if a caller passes its own `tags:` list with a `latest` rule. `latest` only moves when you promote, or when a plain `vX.Y.Z` tag builds through the escape hatch and its tag list includes `latest`.
