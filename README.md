@@ -79,7 +79,7 @@ GoReleaser check on a PR. Keep this read-only:
   goreleaser-check:
     permissions:
       contents: read
-    uses: donkeyx/.github/.github/workflows/goreleaser-check.yml@ff000a606309d57013c5ac416d1defee443d0103
+    uses: donkeyx/.github/.github/workflows/goreleaser-check.yml@fa9e73bb7829852851b272ba87e3e0445d010841
     with:
       cache: false
 ```
@@ -101,7 +101,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: donkeyx/.github/.github/workflows/release.yml@ff000a606309d57013c5ac416d1defee443d0103
+    uses: donkeyx/.github/.github/workflows/release.yml@fa9e73bb7829852851b272ba87e3e0445d010841
     with:
       cache: false
       name-template: "{repo} {version}"
