@@ -1,6 +1,9 @@
 name: GoReleaser check
 
 # Read-only GoReleaser config check for pull requests.
+# Also does a release dry-run (snapshot build, nothing published) and runs
+# the same SHA256SUMS/asset collection as release.yml, so release-only bugs
+# fail on the PR instead of on the tag.
 # Lives in its own workflow so callers do not have to grant release
 # write permissions. GitHub validates every nested job up front, even
 # when `if:` would skip it.
@@ -29,6 +32,10 @@ on:
         description: Directory to run GoReleaser in.
         type: string
         default: .
+      dist:
+        description: Dist directory goreleaser writes. Must match the repo config (default dist).
+        type: string
+        default: dist
 
 permissions: {}
 
@@ -71,3 +78,31 @@ jobs:
             args+=(-f "${CONFIG}")
           fi
           goreleaser "${args[@]}"
+
+      - name: Release dry-run
+        env:
+          CONFIG: ${{ inputs.config }}
+        run: |
+          set -euo pipefail
+          args=(release --snapshot --clean --skip=publish)
+          if [ -n "${CONFIG}" ]; then
+            args+=(-f "${CONFIG}")
+          fi
+          goreleaser "${args[@]}"
+
+      - name: Fetch shared release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-release-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Check release assets and SHA256SUMS
+        env:
+          DIST: ${{ inputs.dist }}
+        run: |
+          set -euo pipefail
+          # same script release.yml uses, from this workflow's own commit
+          python3 "${GITHUB_WORKSPACE}/.shared-release-scripts/.github/scripts/release-assets.py" "${DIST}"

@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know the job.workflow_* context properties yet.
+# github documents them for reusable workflows checking out their own repo.
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'property "(job_)?workflow_(sha|repository)" is not defined in object type'
