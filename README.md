@@ -39,7 +39,7 @@ Docker on a PR (build, load, scan the local image, no push). Leave `scan` at the
       contents: read
       packages: write
       security-events: write
-    uses: donkeyx/.github/.github/workflows/docker.yml@ff000a606309d57013c5ac416d1defee443d0103
+    uses: donkeyx/.github/.github/workflows/docker.yml@ba9e53ed9f6bc71fe364842c4f09aa6c33ba7a03
     with:
       publish: false
       dockerhub-short-description: "short docker hub blurb"
@@ -115,7 +115,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: donkeyx/.github/.github/workflows/release.yml@fa9e73bb7829852851b272ba87e3e0445d010841
+    uses: donkeyx/.github/.github/workflows/release.yml@ba9e53ed9f6bc71fe364842c4f09aa6c33ba7a03
     with:
       cache: false
       name-template: "{repo} {version}"
@@ -142,7 +142,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: donkeyx/.github/.github/workflows/promote.yml@0afca987305e5941d024700ac1f315c52b8b4051
+    uses: donkeyx/.github/.github/workflows/promote.yml@ba9e53ed9f6bc71fe364842c4f09aa6c33ba7a03
     with:
       rc-tag: ${{ inputs.rc-tag }}
       changelog: CHANGELOG.md
