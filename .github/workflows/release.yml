@@ -119,8 +119,10 @@ jobs:
           else
             echo "tag ${tag} is not vX.Y.Z or vX.Y.Z-rc.N, release as usual"
           fi
-          echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
-          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "skip=${skip}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Set up Go
         if: ${{ steps.gate.outputs.skip != 'true' }}

@@ -129,10 +129,12 @@ jobs:
           echo "tag=${tag}"
           echo "version=${version}"
           echo "sha=${sha}"
-          echo "rc-tag=${rc}" >> "${GITHUB_OUTPUT}"
-          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "rc-tag=${rc}"
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "sha=${sha}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Checkout rc commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,8 +255,10 @@ jobs:
             echo "need push-ghcr or push-dockerhub when images is true"
             exit 1
           fi
-          echo "ghcr=${ghcr}" >> "${GITHUB_OUTPUT}"
-          echo "hub=${hub}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "ghcr=${ghcr}"
+            echo "hub=${hub}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker Buildx
         if: ${{ inputs.images }}
@@ -348,9 +352,11 @@ jobs:
             hub_ref="docker.io/${HUB}@${digest}"
           fi
 
-          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
-          echo "ghcr-ref=${ghcr_ref}" >> "${GITHUB_OUTPUT}"
-          echo "dockerhub-ref=${hub_ref}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "digest=${digest}"
+            echo "ghcr-ref=${ghcr_ref}"
+            echo "dockerhub-ref=${hub_ref}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Create final git tag
         env:

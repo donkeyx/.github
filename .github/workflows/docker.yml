@@ -186,8 +186,10 @@ jobs:
               echo "plain ${tag}: no matching rc at this commit, build as usual"
             fi
           fi
-          echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
-          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "skip=${skip}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Checkout
         if: ${{ steps.gate.outputs.skip != 'true' }}
