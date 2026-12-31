@@ -23,13 +23,13 @@ jobs:
   go:
     permissions:
       contents: read
-    uses: donkeyx/.github/.github/workflows/go-ci.yml@0123456789abcdef0123456789abcdef01234567
+    uses: donkeyx/.github/.github/workflows/go-ci.yml@ff000a606309d57013c5ac416d1defee443d0103
     with:
       cache: true
       govulncheck: true
 ```
 
-Swap that SHA for the commit you want from this repo. Don't point at `master`.
+That SHA is the commit that added these workflows. After this lands, pin whatever commit you actually want. Don't point at `master`.
 
 Docker on a PR (build, load, scan, no push):
 
@@ -39,7 +39,7 @@ Docker on a PR (build, load, scan, no push):
       contents: read
       packages: write
       security-events: write
-    uses: donkeyx/.github/.github/workflows/docker.yml@0123456789abcdef0123456789abcdef01234567
+    uses: donkeyx/.github/.github/workflows/docker.yml@ff000a606309d57013c5ac416d1defee443d0103
     with:
       publish: false
       dockerhub-short-description: "short docker hub blurb"
@@ -57,7 +57,7 @@ Weekly Trivy of a published tag:
       contents: read
       packages: read
       security-events: write
-    uses: donkeyx/.github/.github/workflows/image-scan.yml@0123456789abcdef0123456789abcdef01234567
+    uses: donkeyx/.github/.github/workflows/image-scan.yml@ff000a606309d57013c5ac416d1defee443d0103
     with:
       image-ref: docker.io/donkeyx/cluster-utils:latest
 ```
@@ -70,7 +70,7 @@ CodeQL:
       actions: read
       contents: read
       security-events: write
-    uses: donkeyx/.github/.github/workflows/codeql.yml@0123456789abcdef0123456789abcdef01234567
+    uses: donkeyx/.github/.github/workflows/codeql.yml@ff000a606309d57013c5ac416d1defee443d0103
 ```
 
 Required checks use the caller job name plus the reusable job name, e.g. `go / go`, `docker / build`, `docker / scan`, `codeql / analyze`.
