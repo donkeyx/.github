@@ -47,6 +47,8 @@ The longer versions live in `docs/standards`:
 ## Dev patterns
 
 * loose coupling, high cohesion, convention over configuration. the rest hangs off these ([principles](docs/standards/dev-patterns.md#principles))
+* services are ports and adapters lite: feature packages under `internal/` with transport, service and store, consumer-side interfaces and constructor wiring in main. CLIs just get `cmd/` plus a couple of internal packages
+* functional core, imperative shell. 12-factor env config. extract on the second consumer, not before
 * small PRs, squash merged, conventional prefix on the title
 * ADRs in `docs/adr/` for the big calls ([template](docs/adr/0000-template.md))
 * HTTP APIs on huma v2 and `net/http`: OpenAPI 3.1 from code, RFC 9457 errors

@@ -19,7 +19,7 @@ This is high cohesion and loose coupling from [dev patterns](dev-patterns.md#pri
 * package names are short, lowercase, one word. no underscores or mixedCaps. a hyphenated repo gets a squashed name (`tcp-wait` is `package tcpwait`)
 * name packages for what they provide. no `util`, `common`, `helpers`, `misc`, `types`, `models`
 * no stutter. `store.Config`, not `store.StoreConfig`. `config.Load`, not `config.LoadConfig`
-* apps:
+* apps: see [how we structure code](dev-patterns.md#how-we-structure-code) for the feature layout
   * one `cmd/<binary>/main.go` per binary. keep main thin: load config, wire things up, run, exit
   * everything else goes under `internal/` so nothing gets exported by accident
 * libraries: the public package sits at the module root. helpers it doesn't want to export go in `internal/`

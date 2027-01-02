@@ -34,6 +34,55 @@ Every repo looks and runs the same, so there's nothing to relearn.
 
 The rest of this doc, and the [Go](go.md), [databases](databases.md) and [CI/CD](cicd.md) docs, are these three applied to one area.
 
+## How we structure code
+
+This is the pattern to use. It's the three principles above turned into a layout.
+
+### Services: ports and adapters, lite
+
+* feature packages under `internal/`, one per domain thing: `internal/secret`, `internal/portfolio`, `internal/loan`
+* each feature has up to three parts, as files or sub-packages, whichever reads better:
+  * **transport**: huma handlers. decode the request, call the service, map the result and errors to HTTP. no business rules
+  * **service**: plain domain logic. no `net/http`, no `database/sql`, no huma types. takes a ctx and domain types, returns domain types and errors
+  * **store**: the Postgres repo. SQL lives here and nowhere else
+* interfaces are declared by the side that consumes them. the service declares the store interface it needs (usually 2 or 3 methods), and the transport declares the service interface it needs
+* wire everything with constructor injection in `cmd/<app>/main.go`, or an `internal/app` package once main gets long. no DI framework, no service locator
+* no full clean-architecture or DDD ceremony: no `entities`/`usecases`/`interfaces` folder trees, no mapper layer between identical structs, no repo interface for every table "just in case"
+* shared plumbing (config, observability, middleware) gets its own small package, e.g. `internal/config`, `internal/observe`
+
+```
+cmd/dead-drop/main.go        # config, wiring, run
+internal/config/             # typed env config
+internal/observe/            # otel + slog setup
+internal/secret/
+  handler.go                 # huma transport
+  service.go                 # domain logic, declares the Store interface it needs
+  postgres.go                # store
+```
+
+### Functional core, imperative shell
+
+* keep the domain logic pure: values in, values out, no clock, no db, no network. pass `now` and other inputs in
+* that core gets exhaustive table tests with no mocks
+* the I/O sits at the edges (handlers, stores, clients) and stays thin, so a few integration tests cover it
+* money, tax, loan and cashflow maths are the obvious candidates
+
+### Config: 12-factor
+
+* config comes from env vars with sane defaults, parsed once at startup into a typed `Config` struct, and validated there
+* nothing else reads `os.Getenv`. pass the bits each package needs into its constructor
+
+### CLIs and small tools
+
+* tcp-wait, cluster-utils and friends: `cmd/<name>/` plus a couple of `internal/` packages (or a library package at the root, as tcp-wait does)
+* don't impose the service layering on them. a tool that doesn't have a store doesn't need a store interface
+
+### Start simple, extract on the second consumer
+
+* write the concrete thing first. pull out an interface, a shared package or a generic helper when a second real consumer shows up, and make it solid by the third (the rule of three)
+* a bit of copying beats the wrong abstraction. tests aren't a second consumer on their own, a fake needs a real reason to exist
+* the same goes for shared workflows and config in this repo: something moves here once two repos need it
+
 ## PRs and commits
 
 * small PRs that do one thing. if the description needs "and also", it's probably two PRs
