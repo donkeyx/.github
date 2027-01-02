@@ -28,12 +28,15 @@ Worked example, from table to store to type to API:
 ```sql
 -- loan_rate: rate history per loan
 CREATE TABLE ih.loan_rate (
-  loan_rate_id    uuid PRIMARY KEY DEFAULT uuidv7(),
-  loan_id         uuid NOT NULL REFERENCES ih.loan (loan_id) ON DELETE CASCADE,
+  loan_rate_id    uuid NOT NULL DEFAULT uuidv7(),
+  loan_id         uuid NOT NULL,
   effective_on    date NOT NULL,
-  annual_rate_bps bigint NOT NULL CHECK (annual_rate_bps >= 0),
+  annual_rate_bps bigint NOT NULL,
   is_fixed        boolean NOT NULL DEFAULT false,
-  created_at      timestamptz NOT NULL DEFAULT now()
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT loan_rate_pkey PRIMARY KEY (loan_rate_id),
+  CONSTRAINT loan_rate_loan_id_fkey FOREIGN KEY (loan_id) REFERENCES ih.loan (loan_id) ON DELETE CASCADE,
+  CONSTRAINT loan_rate_annual_rate_bps_check CHECK (annual_rate_bps >= 0)
 );
 CREATE INDEX loan_rate_loan_id_idx ON ih.loan_rate (loan_id, effective_on DESC);
 ```
@@ -72,10 +75,19 @@ GET /loans/{loan_id}/rates      # huma operation id: list-loan-rates
 | money | `_cents`, `bigint` | `price_cents` |
 | other units | unit in the name | `_bps`, `_pct`, `_bytes`, `_seconds`, `_m2` |
 | enum values | lowercase snake_case | `interest_only` |
+| primary key constraint | `<table>_pkey` | `loan_pkey` |
+| foreign key constraint | `<table>_<column>_fkey` | `loan_account_id_fkey` |
+| unique constraint | `<table>_<cols>_key` | `account_email_key` |
+| check constraint | `<table>_<column>_check` | `loan_term_years_check` |
+| exclusion constraint | `<table>_<cols>_excl` | `booking_room_id_period_excl` |
 | index | `<table>_<cols>_idx` | `loan_account_id_idx` |
-| constraints | leave Postgres defaults | `_pkey`, `_fkey`, `_key`, `_check` |
+| partial index | `<table>_<purpose>_idx` | `session_active_idx` |
+| trigger | `<table>_<action>_trg` | `loan_set_updated_at_trg` |
+| sequence | none, use identity columns | |
 | schema | app name, always qualified | `deaddrop.secret`, `ih.account` |
 | outside data kept as received | `<source>_<thing>` with `payload jsonb` | `corelogic_valuation` |
+
+Constraint and index names use Postgres's own default suffixes, so the names we write and the ones it generates look the same. Always name constraints explicitly in migrations anyway, so every environment ends up with the same names.
 
 Everything is schema-qualified (`ih.user`), so reserved words like `user` or `order` don't bite. If something ever isn't qualified, quote the name or pick another one.
 

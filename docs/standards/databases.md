@@ -53,6 +53,7 @@ Only when a choice risks the data disagreeing with itself: a hand-maintained cop
 * `NOT NULL` by default. nullable needs a reason
 * foreign keys always, with `ON DELETE` spelled out (`CASCADE`, `RESTRICT` or `SET NULL`)
 * `CHECK` for value ranges and enums. `UNIQUE` for natural keys
+* always name constraints in the migration (`CONSTRAINT loan_pkey PRIMARY KEY (loan_id)`), using the Postgres default suffixes from [naming](naming.md#database)
 * cross-row rules (same account on both sides) should use composite FKs where you can, and triggers only where you can't
 
 ## Naming
@@ -62,9 +63,11 @@ See [naming](naming.md#database): singular snake_case tables (the table is the t
 ## Indexes
 
 * every FK column gets an index, unless a PK or unique index already starts with it
-* partial indexes for sparse columns (`WHERE x IS NOT NULL`)
-* don't index on a guess. add one when a query needs it, and say which query in the migration
 * indexes on existing tables use `CREATE INDEX CONCURRENTLY`, in a migration file of their own marked `-- migrate:no-transaction` (see [migrations](#migrations)). a brand new empty table can create its indexes normally in the same file
+* in a multi-column index, equality columns go first, then range and sort columns: `(account_id, created_at DESC)` for "this account's newest first"
+* partial indexes are named for what they're for: `session_active_idx ... WHERE revoked_at IS NULL`
+* no speculative indexes. each one is backed by a real query, and the migration says which one
+* names follow [naming](naming.md#database): `<table>_<cols>_idx`
 
 ## Timestamps
 
