@@ -65,8 +65,10 @@ jobs:
             if [ "$(jq -r '.digest // empty' <<<"${d}" 2>/dev/null)" != "${digest}" ]; then
               continue
             fi
-            state="$(gh api "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses?per_page=1" --jq '.[0].state // empty')"
-            if [ "${state}" = "success" ]; then
+            # a newer deployment to staging marks older ones inactive, so look
+            # through the history: passed if it reached success and never failed.
+            states="$(gh api "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses?per_page=100" --jq '.[].state')"
+            if grep -qx success <<<"${states}" && ! grep -qx failure <<<"${states}" && ! grep -qx error <<<"${states}"; then
               passed="${id}"
               break
             fi
