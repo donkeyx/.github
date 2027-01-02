@@ -80,6 +80,15 @@ Keep the Makefile thin:
 * required on every workload: startup, liveness and readiness probes (see [health endpoints](#health-endpoints)), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
 * chart, release and namespace are the repo name (see [naming](naming.md#repos-images-and-kubernetes))
 
+### Labels and selectors:
+
+* every pod template gets `app.kubernetes.io/component`: `server` for the Deployment, and its own value for each Job or CronJob (`migrate`, `expire`, ...)
+* new charts: the Deployment selector, Service and PDB all select on `app.kubernetes.io/name`, `app.kubernetes.io/instance` and `app.kubernetes.io/component: server`. keeps job pods out of live traffic and out of the PDB, which we got wrong twice
+* existing charts: a Deployment's selector can't change, so leave it alone. add `app.kubernetes.io/component: server` to the Deployment's pod labels and release. once every server pod has it, add it to the Service and PDB selectors in a later release. doing both at once drops endpoints mid-rollout
+* until then, keep Job and CronJob pods out of those selectors by dropping `app.kubernetes.io/instance` from their pod labels
+* hook Jobs and CronJobs set `automountServiceAccountToken: false`, unless they actually call the k8s api
+* quick check: run `helm template charts/<repo>` and make sure the Service and PDB selectors only match the server pods
+
 ## Observability names
 
 * every log line has `time`, `level`, `msg`, `service`, `version`, plus `trace_id` and `span_id` inside a request
