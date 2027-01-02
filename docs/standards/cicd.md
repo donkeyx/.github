@@ -63,3 +63,15 @@ Convention over configuration: the same file names and `name:` in every repo, so
 * one reusable `deploy.yml`: `helm upgrade --install --atomic --wait`, then a smoke test against the real URL, with artifacts kept on failure
 * GitHub Environments `staging` and `prod`, each with its own secrets (see [platform](platform.md#environments)). the current `production`/`deployment` ones get renamed when this lands
 * redeploying an existing version is a `workflow_dispatch` with the version, and doesn't rebuild
+
+## Verify every deploy
+
+Don't wait around to see if a deploy worked. Force the path and check it straight away.
+
+* every promote/deploy runs a smoke test against production. retry briefly while things settle, then fail the run loudly with an error if it's still broken
+* if a deploy adds or changes a CronJob, trigger it once by hand instead of waiting for the schedule, then check the Job and its logs:
+  `kubectl create job --from=cronjob/<name> <name>-verify-<sha>`
+* flip new or changed feature flags and check the behaviour straight away
+* migrations: run the checks in [databases](databases.md#expand-and-contract) (compare every row, fire the trigger on purpose, check nothing uses a column before dropping it)
+
+Only wait when the behaviour depends on inputs you can't force, like the real data a monthly job gets, rare code paths or traffic patterns. Say why in the PR.
