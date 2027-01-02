@@ -79,6 +79,9 @@ Keep the Makefile thin:
 * services with a db ship a `migrate` hook Job (`pre-install,pre-upgrade`, same image). see [databases](databases.md#running-them)
 * required on every workload: startup, liveness and readiness probes (see [health endpoints](#health-endpoints)), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
 * chart, release and namespace are the repo name (see [naming](naming.md#repos-images-and-kubernetes))
+* anything serving traffic runs at least 2 replicas with a PDB (`maxUnavailable: 1`). a PDB on a single replica blocks node drains and upgrades, so a service that has to stay on 1 replica goes without one until it can scale
+* set `GOMEMLIMIT` to about 90% of the container memory limit, so Go runs GC before the kernel OOM kills the pod. easiest is to work it out in the chart from `resources.limits.memory`
+* leave the HPA off until real load shows up. at idle, cpu sits well under the request and an HPA would just flap on noise
 
 ### Labels and selectors:
 
