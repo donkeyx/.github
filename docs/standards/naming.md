@@ -2,7 +2,7 @@
 
 > "Any fool can write code that a computer can understand. Good programmers write code that humans can understand." — Martin Fowler
 
-The idea comes from Rails. I never cared much for the MVC, but I loved that a `loans` table just meant a `Loan` model and you never had to look it up. Same here: if you know one name, you should be able to guess the rest.
+The idea comes from Rails. I never cared much for the MVC, but I loved that the table told you the model and you never had to look it up. Same here: if you know one name, you should be able to guess the rest.
 
 Pragmatism over purity. Existing names that differ but work can stay until someone's in there anyway. New stuff follows this.
 
@@ -12,33 +12,36 @@ Know the table, get everything else:
 
 | you have | you get |
 | --- | --- |
-| table `loans` | Go type `Loan` in `internal/loan` |
-| | FK in other tables: `loan_id` |
+| table `loan` | Go type `Loan` in `internal/loan` |
+| | primary key `loan.loan_id` |
+| | FK in other tables: `loan_id`, same name, so a join reads `loan_rate.loan_id = loan.loan_id` |
 | | store `loan.Store` in `internal/loan/postgres.go` |
 | | API `/loans`, `/loans/{loan_id}` |
-| | JSON key `loan_id` when something points at one |
-| child table `loan_rates` | type `loan.Rate`, path `/loans/{loan_id}/rates` |
-| | index `loan_rates_loan_id_idx` |
+| | JSON key `loan_id`, everywhere it shows up |
+| child table `loan_rate` | type `loan.Rate` (`LoanRate` if it lived outside the package), path `/loans/{loan_id}/rates` |
+| | index `loan_rate_loan_id_idx` |
+
+Tables are singular because the table is the type and its rows are instances of it. `account` is `Account` and `loan_rate` is `LoanRate`, just snake to Pascal, with no pluralising rules and no irregular plurals (`person`/`people`). HTTP paths stay plural, because a path is a collection of resources. That's normal REST and it's fine.
 
 Worked example, from table to store to type to API:
 
 ```sql
--- loan_rates: rate history per loan
-CREATE TABLE loan_rates (
-  id             uuid PRIMARY KEY DEFAULT uuidv7(),
-  loan_id        uuid NOT NULL REFERENCES loans (id) ON DELETE CASCADE,
-  effective_on   date NOT NULL,
+-- loan_rate: rate history per loan
+CREATE TABLE ih.loan_rate (
+  loan_rate_id    uuid PRIMARY KEY DEFAULT uuidv7(),
+  loan_id         uuid NOT NULL REFERENCES ih.loan (loan_id) ON DELETE CASCADE,
+  effective_on    date NOT NULL,
   annual_rate_bps bigint NOT NULL CHECK (annual_rate_bps >= 0),
-  is_fixed       boolean NOT NULL DEFAULT false,
-  created_at     timestamptz NOT NULL DEFAULT now()
+  is_fixed        boolean NOT NULL DEFAULT false,
+  created_at      timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX loan_rates_loan_id_idx ON loan_rates (loan_id, effective_on DESC);
+CREATE INDEX loan_rate_loan_id_idx ON ih.loan_rate (loan_id, effective_on DESC);
 ```
 
 ```go
 // internal/loan/loan.go
 type Rate struct {
-	ID            uuid.UUID `json:"id"`
+	LoanRateID    uuid.UUID `json:"loan_rate_id"`
 	LoanID        uuid.UUID `json:"loan_id"`
 	EffectiveOn   time.Time `json:"effective_on"` // date only
 	AnnualRateBPS int64     `json:"annual_rate_bps"`
@@ -58,23 +61,25 @@ GET /loans/{loan_id}/rates      # huma operation id: list-loan-rates
 
 | thing | convention | example |
 | --- | --- | --- |
-| table | plural snake_case | `accounts`, `loan_rates` |
-| primary key | `id` | `accounts.id` |
-| foreign key | `<singular>_id` | `account_id` |
-| join table (pure) | `<a>_<b>`, both plural, alphabetical | `holdings_people` |
-| join with its own data | give it a real name | `ownerships` (has `share_bps`) |
+| table | singular snake_case | `account`, `loan_rate` |
+| primary key | `<table>_id` | `account.account_id` |
+| foreign key | same name as the key it points at | `account_id` |
+| join table (pure) | `<a>_<b>`, singular, alphabetical | `holding_person` |
+| join with its own data | give it a real name | `ownership` (has `share_bps`) |
 | instant | `_at`, `timestamptz` | `created_at`, `updated_at`, `expires_at` |
 | calendar date | `_on`, `date` | `opened_on` |
 | boolean | `is_` / `has_` | `is_admin`, `has_offset` |
 | money | `_cents`, `bigint` | `price_cents` |
 | other units | unit in the name | `_bps`, `_pct`, `_bytes`, `_seconds`, `_m2` |
 | enum values | lowercase snake_case | `interest_only` |
-| index | `<table>_<cols>_idx` | `loans_account_id_idx` |
+| index | `<table>_<cols>_idx` | `loan_account_id_idx` |
 | constraints | leave Postgres defaults | `_pkey`, `_fkey`, `_key`, `_check` |
-| schema | app name | `deaddrop`, `ih` |
-| outside data kept as received | `<source>_<things>` with `payload jsonb` | `corelogic_valuations` |
+| schema | app name, always qualified | `deaddrop.secret`, `ih.account` |
+| outside data kept as received | `<source>_<thing>` with `payload jsonb` | `corelogic_valuation` |
 
-When a schema moves to these names, rename it in one go. `ALTER TABLE ... RENAME` is cheap. Don't leave it half singular and half plural, because that's worse than either.
+Everything is schema-qualified (`ih.user`), so reserved words like `user` or `order` don't bite. If something ever isn't qualified, quote the name or pick another one.
+
+When a schema moves to these names, rename it in one go. `ALTER TABLE ... RENAME` is cheap. Don't leave it half and half, because that's worse than either.
 
 ## Go
 

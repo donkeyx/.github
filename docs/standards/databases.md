@@ -57,7 +57,7 @@ Only when a choice risks the data disagreeing with itself: a hand-maintained cop
 
 ## Naming
 
-See [naming](naming.md#database): plural snake_case tables, `id` primary keys, `<singular>_id` foreign keys, `_at`/`_on`/`is_`/`_cents`/units in the name, and `<table>_<cols>_idx` indexes.
+See [naming](naming.md#database): singular snake_case tables (the table is the type), `<table>_id` primary keys with the same name on the FK, schema-qualified everything, `_at`/`_on`/`is_`/`_cents`/units in the name, and `<table>_<cols>_idx` indexes.
 
 ## Indexes
 
