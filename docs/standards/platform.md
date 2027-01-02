@@ -46,11 +46,19 @@ Extra targets are fine. These five always exist.
 * `/livez`: the process is alive and can answer HTTP. never checks the db or anything downstream. if the db blips, i don't want k8s restarting every pod at once
 * `/readyz`: the service can take traffic. the db answers, the schema is current and the service isn't shutting down. on SIGTERM it returns 503 while the service drains. failing this only takes the pod out of the Service
 * `/healthz`: alias of `/livez`, kept so existing callers don't break
-* no separate `/startupz` by default. services load config and set up their connections before opening the HTTP port. add `/startupz` only if the app serves HTTP before warm-up finishes, like loading a cache in the background, and point the startup probe at it
+* no separate `/startupz` by default. main connects to its hard dependencies before opening the HTTP port, so an open port means the service started healthy. add `/startupz` only if the app must serve HTTP before init finishes, like loading a cache in the background, and point the startup probe at it
 
-Chart probes:
+### Starting up:
 
-* `startupProbe`: `/livez`, with a generous budget, e.g. `periodSeconds: 2` and `failureThreshold: 30` (60s). liveness and readiness wait until this one passes, so a slow start doesn't mean loosening liveness
+* hard deps: the service can't do its job without them (the db, a queue it consumes from, etc). connect before listening, retry with backoff up to `<PREFIX>_STARTUP_TIMEOUT` (default `60s`). if a hard dep is still down, log a clear error (e.g. `db unreachable after 60s`) and exit non-zero
+* soft deps: the service can still do its job without them (e.g. a queue it only publishes to occasionally, or the tracing collector). if one is down, log it and retry without blocking startup or failing `/readyz`
+* after startup the hard dep checks live in `/readyz`
+* keep `STARTUP_TIMEOUT` below the startup probe's budget so the app gets to exit with its own error. if you raise one, check the other
+* Deployments roll out with `maxUnavailable: 0` and `maxSurge: 1`. a bad deploy stalls and the old pods keep serving
+
+### Probes:
+
+* `startupProbe`: `/livez`, with a generous budget, e.g. `periodSeconds: 2` and `failureThreshold: 45` (90s, leaves room for a 60s startup timeout). liveness and readiness wait until this one passes, so a slow start doesn't mean loosening liveness
 * `livenessProbe`: `/livez`, kept strict, e.g. `periodSeconds: 10` and `failureThreshold: 3`
 * `readinessProbe`: `/readyz`
 
