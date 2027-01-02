@@ -1,6 +1,6 @@
 name: Record staging smoke
 
-# uses curl, so it also works in the playwright container where gh isn't installed.
+# uses curl and node, so it also works in the playwright container where gh and jq aren't installed.
 # leave a GitHub Deployment in the staging environment with the digest in its
 # payload, marked success or failure from the smoke result. the staging gate
 # reads these before a promote.
@@ -38,8 +38,8 @@ runs:
         if [ "${RESULT}" = "success" ]; then
           state=success
         fi
-        payload="$(jq -cn --arg digest "${DIGEST}" --arg version "${VERSION}" --arg run "${GITHUB_RUN_ID}" \
-          '{digest: $digest, version: $version, run: $run, smoke: "staging"}')"
+        # node builds the json, since jq isn't in the playwright image.
+        payload="$(node -e 'const e = process.env; process.stdout.write(JSON.stringify({digest: e.DIGEST, version: e.VERSION, run: e.GITHUB_RUN_ID, smoke: "staging"}))')"
         api() {
           curl -sSf -X POST \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -48,12 +48,10 @@ runs:
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/$1" \
             --data "$2"
         }
-        body="$(jq -cn --arg ref "${GITHUB_SHA}" --arg desc "staging smoke ${state} for ${VERSION}" --arg payload "${payload}" \
-          '{ref: $ref, environment: "staging", auto_merge: false, required_contexts: [], description: $desc, payload: $payload}')"
-        id="$(api deployments "${body}" | jq -r .id)"
-        body="$(jq -cn --arg state "${state}" --arg url "${URL}" \
-          --arg log "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"           '{state: $state, environment_url: $url, log_url: $log}')"
-        api "deployments/${id}/statuses" "${body}" | jq -r .state
+        body="$(DESCRIPTION="staging smoke ${state} for ${VERSION}" PAYLOAD="${payload}" node -e 'const e = process.env; process.stdout.write(JSON.stringify({ref: e.GITHUB_SHA, environment: "staging", auto_merge: false, required_contexts: [], description: e.DESCRIPTION, payload: e.PAYLOAD}))')"
+        id="$(api deployments "${body}" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).id')"
+        body="$(STATE="${state}" LOG_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" node -e 'const e = process.env; process.stdout.write(JSON.stringify({state: e.STATE, environment_url: e.URL, log_url: e.LOG_URL}))')"
+        api "deployments/${id}/statuses" "${body}" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).state'
         {
           echo "### smoke staging"
           echo
