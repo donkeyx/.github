@@ -1,0 +1,91 @@
+name: Staging gate
+
+# refuse to promote an rc whose image digest hasn't passed the staging smoke.
+# a passed staging smoke leaves a GitHub Deployment in the staging environment
+# with the digest in its payload and a success status (see the record step in
+# the smoke staging job). no such deployment, no promote.
+
+on:
+  workflow_call:
+    inputs:
+      rc-tag:
+        description: RC tag being promoted, e.g. v0.2.2-rc.1.
+        type: string
+        required: true
+      image:
+        description: Image repository. empty uses ghcr.io/<owner>/<repo>.
+        type: string
+        default: ""
+    outputs:
+      digest:
+        description: Digest of the rc image, which passed staging smoke.
+        value: ${{ jobs.gate.outputs.digest }}
+
+permissions: {}
+
+jobs:
+  gate:
+    name: check staging
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      deployments: read
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check staging smoke passed for this digest
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_TAG: ${{ inputs.rc-tag }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          rc="${RC_TAG#v}"
+          image="${IMAGE:-ghcr.io/${GITHUB_REPOSITORY}}"
+          if ! out="$(docker buildx imagetools inspect "${image}:${rc}" 2>&1)"; then
+            echo "::error::${image}:${rc} is not in GHCR."
+            printf '%s\n' "${out}"
+            exit 1
+          fi
+          digest="$(awk '/^Digest:/ { print $2; exit }' <<<"${out}")"
+          echo "${rc} is ${digest}"
+
+          passed=""
+          for id in $(gh api "repos/${GITHUB_REPOSITORY}/deployments?environment=staging&per_page=100" --jq '.[].id'); do
+            d="$(gh api "repos/${GITHUB_REPOSITORY}/deployments/${id}" --jq '.payload | if type == "string" then . else tojson end')"
+            if [ "$(jq -r '.digest // empty' <<<"${d}" 2>/dev/null)" != "${digest}" ]; then
+              continue
+            fi
+            state="$(gh api "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses?per_page=1" --jq '.[0].state // empty')"
+            if [ "${state}" = "success" ]; then
+              passed="${id}"
+              break
+            fi
+          done
+
+          {
+            echo "### check staging"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| rc | \`${RC_TAG}\` |"
+            echo "| digest | \`${digest}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ -z "${passed}" ]; then
+            echo "| staging smoke | not passed |" >> "${GITHUB_STEP_SUMMARY}"
+            echo "::error::${RC_TAG} (${digest}) has not passed the staging smoke. deploy it to staging and let the smoke pass before promoting."
+            exit 1
+          fi
+          echo "| staging smoke | passed (deployment ${passed}) |" >> "${GITHUB_STEP_SUMMARY}"
+          echo "staging smoke passed for ${digest} (deployment ${passed})"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"

@@ -110,9 +110,9 @@ Keep the Makefile thin:
 | --- | --- | --- |
 | `dev` | your machine | `make dev` |
 | `staging` | the rc | `vX.Y.Z-rc.N` tag |
-| `prod` | the promoted release | Promote workflow |
+| `production` | the promoted release | Promote workflow |
 
-The same three names everywhere: GitHub Environments, Helm values files (`values-staging.yaml`, `values-prod.yaml`), namespaces if they're split, and dashboards. The existing `production` and `deployment` GitHub Environments keep working, so rename them when the deploy workflow gets reworked.
+The same three names everywhere: GitHub Environments, Helm values files (`values-staging.yaml`, `values-production.yaml`), namespaces if they're split, and dashboards. The old `deployment` GitHub Environment in some repos keeps working until those deploys get reworked.
 
 ## Dependencies
 
