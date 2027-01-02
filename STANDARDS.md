@@ -62,6 +62,7 @@ The longer versions live in `docs/standards`:
 
 * normalise to stop duplicated facts drifting, roughly 3NF/BCNF where it pays off, not to the extremes. if two copies can disagree and it would matter, fix it. otherwise keep it simple ([databases](docs/standards/databases.md))
 * data we store for others or ingest from outside stays as received (jsonb plus source, version, received_at). we only normalise the bits we own or query on
+* no unbounded reads: keyset pagination on every list, page args in store signatures, no `SELECT *`, no N+1, a `statement_timeout` per service
 * forward-only migrations, `timestamptz`, real FKs, uuid ids
 
 ## Releases

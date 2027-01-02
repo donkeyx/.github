@@ -69,6 +69,19 @@ See [naming](naming.md#database): singular snake_case tables (the table is the t
 * no speculative indexes. each one is backed by a real query, and the migration says which one
 * names follow [naming](naming.md#database): `<table>_<cols>_idx`
 
+## Queries
+
+Assume every table grows. The small table that gets read whole is the one that causes trouble six months later.
+
+* **no unbounded reads.** every list query uses keyset pagination (`WHERE (created_at, loan_id) < ($1, $2) ORDER BY created_at DESC, loan_id DESC LIMIT $3`), which matches the API's cursor style. the server enforces a max page size
+* batch jobs walk the table in keyset batches too, never load-all
+* explicit column lists. no `SELECT *`
+* no N+1. load related rows in one go with `WHERE loan_id = ANY($1)`
+* no exact `COUNT(*)` on large or growing tables unless something really needs it. return "has more" (fetch `limit + 1`), or use an estimate (`pg_class.reltuples`)
+* every `WHERE` and `ORDER BY` on a hot path is backed by an index. `EXPLAIN` new queries in review
+* each service sets a `statement_timeout` on its role or connection string as a safety net (e.g. 5s, set per service)
+* pragmatism: small fixed reference data (a handful of enum-like rows) can be read whole. put a comment on the query saying why
+
 ## Timestamps
 
 * `created_at timestamptz NOT NULL DEFAULT now()` on every entity table

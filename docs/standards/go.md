@@ -48,6 +48,30 @@ This is high cohesion and loose coupling from [dev patterns](dev-patterns.md#pri
 * use the ctx-aware calls: `QueryContext`, `http.NewRequestWithContext`
 * set timeouts at the edges: `http.Server` timeouts, client timeouts, per-request deadlines
 
+## Store code
+
+The Go side of [queries](databases.md#queries).
+
+* list methods take a page argument in their signature, so an unbounded version can't be written by accident
+* clamp the limit in one place. `0` means the default, and anything over the max gets the max
+* batch loads take a slice of ids and run one `= ANY($1)` query
+
+```go
+type Page struct {
+	Cursor string // opaque, from the last response. empty means the first page
+	Limit  int    // clamped to 1..MaxPageSize, 0 means DefaultPageSize
+}
+
+type Result[T any] struct {
+	Items      []T
+	NextCursor string // empty on the last page
+}
+
+// internal/loan/postgres.go, so it reads loan.Store.List, no stutter
+func (s *Store) List(ctx context.Context, accountID uuid.UUID, p Page) (Result[Loan], error)
+func (s *Store) ByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Loan, error)
+```
+
 ## Logging
 
 * `log/slog`. JSON handler in kubes, text handler locally. set it up in main, then pass a `*slog.Logger` in or use `slog.Default()`
