@@ -105,8 +105,10 @@ Dual-writing is done by a small sync trigger, not by the app. That way each rele
 
 Backfill by touching rows. Once the sync trigger is in place, `UPDATE t SET old_col = old_col` fires it on every row and fills the new column. There's no separate backfill logic, and the trigger is the one place the mapping lives.
 
-* small tables (under ~10k rows): touch everything in one statement
-* large tables: batches of **1,000 rows by primary key range, one transaction each, with a 1s sleep between batches**, so WAL stays gentle and autovacuum gets room to keep up. both numbers can be tuned per migration
+* **batched is the default for every table:** 1,000 rows by primary key range, one transaction each, with a 1s sleep between batches. WAL stays gentle, autovacuum gets room, and no row stays locked for long. both numbers can be tuned per migration
+* judge by write traffic and lock duration, not by size. a single `UPDATE` holds a row lock on every row it touches until it commits, so even a small hot table blocks writers (lock waits, timeouts, possible deadlocks)
+* a single statement is a judgement call, only for a cold table (little write traffic) where it finishes in well under a second. say why in the migration
+* keep `lock_timeout` on. a batch that can't get its locks gives up instead of queueing behind live traffic. the migration fails, the rollout stops, and since the backfill only touches unfilled rows, a rerun picks up where it left off
 * a batched backfill can't run inside one migration transaction, so it's its own `-- migrate:no-transaction` step: a loop that commits each batch (a `DO` block or procedure with `COMMIT`), or driven by the runner
 * the contract step only goes ahead once a check confirms no unfilled rows are left. the migration raises an error otherwise, which fails the hook Job and stops the rollout
 * an `updated_at` trigger mustn't bump timestamps during the touch. have it skip when only the synced columns changed, or only set `updated_at` when the real columns are `IS DISTINCT FROM` their old values
@@ -136,9 +138,34 @@ BEGIN
 END $$;
 CREATE TRIGGER repay_scenario_sync_start_on_trg BEFORE INSERT OR UPDATE ON ih.repay_scenario
   FOR EACH ROW EXECUTE FUNCTION ih.repay_scenario_sync_start_on();
+```
 
--- backfill (small table): touch every row so the trigger fills start_on_new
-UPDATE ih.repay_scenario SET start_on = start_on;
+Then the backfill, in its own file: touch the rows in batches so the trigger fills `start_on_new`.
+
+```sql
+-- migrate:no-transaction
+-- 000024_repay_scenario_start_on_backfill.up.sql
+-- backfill start_on_new: 1,000 rows per transaction, 1s apart (tune per migration)
+SET lock_timeout = '5s';
+DO $$
+DECLARE
+  batch_size constant int     := 1000;
+  pause      constant numeric := 1;
+  last_id    text := '';
+  batch      text[];
+BEGIN
+  LOOP
+    SELECT array_agg(scenario_id ORDER BY scenario_id) INTO batch
+      FROM (SELECT scenario_id FROM ih.repay_scenario
+             WHERE scenario_id > last_id ORDER BY scenario_id LIMIT batch_size) s;
+    EXIT WHEN batch IS NULL;
+    UPDATE ih.repay_scenario SET start_on = start_on
+     WHERE scenario_id = ANY (batch) AND start_on_new IS NULL;
+    last_id := batch[array_length(batch, 1)];
+    COMMIT;
+    PERFORM pg_sleep(pause);
+  END LOOP;
+END $$;
 ```
 
 The R1 app reads and writes `start_on_new` only.
@@ -170,13 +197,25 @@ BEGIN
 END $$;
 CREATE TRIGGER repay_scenario_sync_start_on_trg BEFORE INSERT OR UPDATE ON ih.repay_scenario
   FOR EACH ROW EXECUTE FUNCTION ih.repay_scenario_sync_start_on();
+```
 
--- backfill: touch the rows so the trigger fills the new start_on
-UPDATE ih.repay_scenario SET start_on_new = start_on_new WHERE start_on IS NULL;
+`000028` is the same batched loop as `000024`, touching `SET start_on_new = start_on_new` where `start_on IS NULL`. Then:
+
+```sql
+-- 000029_repay_scenario_start_on_not_null.up.sql
+-- expand 2/3: every row has a date start_on now, so lock it in
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM ih.repay_scenario WHERE start_on IS NULL) THEN
+    RAISE EXCEPTION 'repay_scenario.start_on not fully backfilled';
+  END IF;
+END $$;
 ALTER TABLE ih.repay_scenario ALTER COLUMN start_on SET NOT NULL;
 ```
 
-The R2 app reads and writes `start_on` (a `date`) only.
+On a big table, `SET NOT NULL` scans the table under an exclusive lock. Add `CHECK (start_on IS NOT NULL) NOT VALID`, `VALIDATE` it in its own step, and then `SET NOT NULL` skips the scan.
+
+All of these run in the pre-upgrade hook, so they're done before any R2 pod starts. The R2 app reads and writes `start_on` (a `date`) only.
 
 ```sql
 -- 000031_repay_scenario_start_on_date_contract.up.sql
@@ -187,33 +226,6 @@ ALTER TABLE ih.repay_scenario DROP COLUMN start_on_new;
 ```
 
 Each step only drops what the release before it had already stopped using, so there's never a blip.
-
-On a big table, the R1 touch goes in its own file and runs in batches:
-
-```sql
--- migrate:no-transaction
--- 000024_repay_scenario_start_on_backfill.up.sql
--- backfill start_on_new: 1,000 rows per transaction, 1s apart (tune per migration)
-DO $$
-DECLARE
-  batch_size constant int     := 1000;
-  pause      constant numeric := 1;
-  last_id    text := '';
-  batch      text[];
-BEGIN
-  LOOP
-    SELECT array_agg(scenario_id ORDER BY scenario_id) INTO batch
-      FROM (SELECT scenario_id FROM ih.repay_scenario
-             WHERE scenario_id > last_id ORDER BY scenario_id LIMIT batch_size) s;
-    EXIT WHEN batch IS NULL;
-    UPDATE ih.repay_scenario SET start_on = start_on
-     WHERE scenario_id = ANY (batch) AND start_on_new IS NULL;
-    last_id := batch[array_length(batch, 1)];
-    COMMIT;
-    PERFORM pg_sleep(pause);
-  END LOOP;
-END $$;
-```
 
 ### Running them
 
