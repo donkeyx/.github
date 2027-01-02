@@ -41,13 +41,26 @@ Extra targets are fine. These five always exist.
 * `FROM` pinned by digest (Renovate bumps it)
 * OCI labels (`org.opencontainers.image.source`, `.version`, `.revision`, `.title`). the docker workflow's metadata step sets them
 
+## Health endpoints
+
+* `/livez`: the process is alive and can answer HTTP. never checks the db or anything downstream. if the db blips, i don't want k8s restarting every pod at once
+* `/readyz`: the service can take traffic. the db answers, the schema is current and the service isn't shutting down. on SIGTERM it returns 503 while the service drains. failing this only takes the pod out of the Service
+* `/healthz`: alias of `/livez`, kept so existing callers don't break
+* no separate `/startupz` by default. services load config and set up their connections before opening the HTTP port. add `/startupz` only if the app serves HTTP before warm-up finishes, like loading a cache in the background, and point the startup probe at it
+
+Chart probes:
+
+* `startupProbe`: `/livez`, with a generous budget, e.g. `periodSeconds: 2` and `failureThreshold: 30` (60s). liveness and readiness wait until this one passes, so a slow start doesn't mean loosening liveness
+* `livenessProbe`: `/livez`, kept strict, e.g. `periodSeconds: 10` and `failureThreshold: 3`
+* `readinessProbe`: `/readyz`
+
 ## Helm
 
 * charts start from a `helm create <repo>` scaffold. keep `_helpers.tpl`, the standard `app.kubernetes.io/*` labels and the usual values shape (`image`, `service`, `resources`, `podSecurityContext`, `securityContext`, ...)
 * keep the scaffold's ingress, hpa and serviceAccount templates, switched off by default in values (`ingress.enabled: false`, `autoscaling.enabled: false`, `serviceAccount.create: false`) and turned on through values when a service needs them
 * add an optional Gateway API `HTTPRoute` template, off by default (`httpRoute.enabled: false`, with `parentRefs` and `hostnames` in values). it's ready for the Istio setup, since Istio supports Gateway API
 * services with a db ship a `migrate` hook Job (`pre-install,pre-upgrade`, same image). see [databases](databases.md#running-them)
-* required on every workload: liveness and readiness probes (`/healthz`, `/readyz`), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
+* required on every workload: startup, liveness and readiness probes (see [health endpoints](#health-endpoints)), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
 * chart, release and namespace are the repo name (see [naming](naming.md#repos-images-and-kubernetes))
 
 ## Observability names

@@ -115,7 +115,7 @@ When a schema moves to these names, rename it in one go. `ALTER TABLE ... RENAME
 | path params | `{<singular>_id}` | `{loan_id}` |
 | prefix | `/api/v1` when the same server also serves a UI | `/api/v1/secrets` |
 | JSON fields | snake_case, same as the column | `principal_cents`, `created_at` |
-| health | `/healthz` (live), `/readyz` (ready) | |
+| health | `/livez` (live), `/readyz` (ready) | `/healthz` is an alias of `/livez` |
 | metrics | `/metrics` | |
 | spec | `/openapi.json` | |
 | port | `:8080` | |

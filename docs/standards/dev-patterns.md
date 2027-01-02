@@ -31,7 +31,7 @@ Every repo looks and runs the same, so there's nothing to relearn. Names do most
 * the same repo layout everywhere: `cmd/`, `internal/`, `deploy/helm/<repo>/`, `docs/`, `CHANGELOG.md`
 * the same Makefile targets everywhere: `dev`, `test`, `lint`, `build`, `run` (see [platform](platform.md#make-targets)). extra ones are fine
 * env vars are `<REPO>_<THING>` (`DEADDROP_STORE`, `IH_DATABASE_URL`), plus the standard `OTEL_*` and `PORT`
-* HTTP services listen on `:8080` by default, with `/healthz`, `/readyz`, `/metrics` (when exposed) and `/openapi.json` at the same paths
+* HTTP services listen on `:8080` by default, with `/livez`, `/readyz`, `/metrics` (when exposed) and `/openapi.json` at the same paths
 * the same workflow file names and job ids in every repo (see [CI/CD](cicd.md))
 
 ### What we don't do
@@ -122,7 +122,7 @@ The API is the narrow boundary between services (loose coupling), and the same p
 * errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`, which is huma's default. existing APIs with an older error shape can keep it, just write down why
 * JSON field names are snake_case and match the column names ([naming](naming.md#http)). an existing API that uses camelCase keeps it until its next major
 * times are RFC 3339 in UTC. money is integer cents. ids are strings
-* health: `/healthz` for liveness and `/readyz` for readiness. readiness checks dependencies, liveness doesn't
+* health: `/livez` for liveness (plus `/healthz` as an alias) and `/readyz` for readiness. readiness checks dependencies, liveness doesn't (see [platform](platform.md#health-endpoints))
 * set `ReadHeaderTimeout` and the other `http.Server` timeouts, and shut down cleanly on SIGTERM
 * pagination is cursor-based, and deprecations use `Deprecation`/`Sunset` headers (see [platform](platform.md#data-formats))
 * breaking changes get a new path prefix (`/v2/...`) or a new major, not a surprise
