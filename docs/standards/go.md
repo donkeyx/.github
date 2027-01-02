@@ -84,7 +84,7 @@ func (s *Store) ByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Loan,
 ## Config
 
 * env vars with a repo prefix (`DEADDROP_`, `IH_`), parsed once into a typed struct in `internal/config`
-* validate at startup and fail fast with an error naming the bad var
+* validate every var at startup and fail fast with one error naming all the bad ones, without their values (see [platform](platform.md#starting-up))
 * CLIs use flags. no config file unless it really needs one
 * secrets come from env or mounted files. never ship a default secret
 

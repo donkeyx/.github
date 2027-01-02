@@ -50,6 +50,9 @@ Extra targets are fine. These five always exist.
 
 ### Starting up:
 
+* validate all env config up front, before connecting to anything. if anything's missing or invalid, exit with one error listing every bad var (e.g. `config invalid: DEADDROP_DATABASE_URL missing, DEADDROP_PORT not a number`). don't fail on the first one or leave it to panic later
+* log each startup phase with structured slog before doing it: `loading config`, `connecting db` (with `attempt` and `max_attempts`), `migrations/schema check`, `listening on :8080`. the last line from a crashing pod should say where it stopped
+* config errors and startup logs name the env var only. never print secret values, and don't echo invalid values back either
 * hard deps: the service can't do its job without them (the db, a queue it consumes from, etc). connect before listening, retry with backoff up to `<PREFIX>_STARTUP_TIMEOUT` (default `60s`). if a hard dep is still down, log a clear error (e.g. `db unreachable after 60s`) and exit non-zero
 * soft deps: the service can still do its job without them (e.g. a queue it only publishes to occasionally, or the tracing collector). if one is down, log it and retry without blocking startup or failing `/readyz`
 * after startup the hard dep checks live in `/readyz`
