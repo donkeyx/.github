@@ -6,7 +6,7 @@ The longer versions live in `docs/standards`:
 
 * [Go](docs/standards/go.md): modules, packages, layout, errors, context, slog, config, tests, lint
 * [Dev patterns](docs/standards/dev-patterns.md): PRs, commits, ADRs, HTTP APIs, observability
-* [Databases](docs/standards/databases.md): BCNF and its named exceptions, types, ids, constraints, migrations
+* [Databases](docs/standards/databases.md): normalising with sense (what we don't do, what's fine), types, ids, constraints, migrations
 * [CI/CD](docs/standards/cicd.md): workflow names, checks, the rc/promote flow, deploys
 
 ## Git and PRs
@@ -46,6 +46,7 @@ The longer versions live in `docs/standards`:
 
 ## Dev patterns
 
+* pragmatism over purity. these are defaults, applied with judgement
 * loose coupling, high cohesion, convention over configuration. the rest hangs off these ([principles](docs/standards/dev-patterns.md#principles))
 * no ceremony: no getters/setters or `GetFoo`, no single-implementation interfaces, no factory/manager/builder layers. abstractions earn their place
 * services are ports and adapters lite: feature packages under `internal/` with transport, service and store, consumer-side interfaces and constructor wiring in main. CLIs just get `cmd/` plus a couple of internal packages
@@ -57,7 +58,7 @@ The longer versions live in `docs/standards`:
 
 ## Databases
 
-* BCNF by default. exceptions are one of the named ones in [databases](docs/standards/databases.md), with the reason written in the migration or an ADR
+* normalise to stop duplicated facts drifting, roughly 3NF/BCNF where it pays off, not to the extremes. if two copies can disagree and it would matter, fix it. otherwise keep it simple ([databases](docs/standards/databases.md))
 * data we store for others or ingest from outside stays as received (jsonb plus source, version, received_at). we only normalise the bits we own or query on
 * forward-only migrations, `timestamptz`, real FKs, uuid ids
 

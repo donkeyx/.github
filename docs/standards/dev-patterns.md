@@ -4,6 +4,8 @@ The stuff that isn't language specific. Everything in these docs comes back to t
 
 ## Principles
 
+Pragmatism over purity. Everything in these docs is a default, applied with judgement. If following one makes the code worse, don't follow it, and say why in the PR.
+
 ### Loose coupling
 
 You should be able to change one piece without the others noticing.
@@ -107,7 +109,7 @@ For the big calls that someone (probably me in a year) will ask "why did we do t
 
 * live in `docs/adr/NNNN-short-title.md` in the repo they affect. cross-repo ones go in this repo
 * copy [the template](../adr/0000-template.md): context, decision, consequences, status
-* write one for: a dependency that's hard to swap out (router, db, auth), a datastore or schema exception (see [databases](databases.md)), breaking API or module changes, auth and security design, and changes to the release flow
+* write one for: a dependency that's hard to swap out (router, db, auth), a datastore choice, or a schema choice that risks the data disagreeing with itself (see [databases](databases.md#when-to-write-it-down)), breaking API or module changes, auth and security design, and changes to the release flow
 * don't edit an accepted ADR. write a new one that supersedes it
 
 ## HTTP APIs

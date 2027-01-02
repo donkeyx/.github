@@ -4,16 +4,30 @@ Postgres (18 for the moment), one schema per app (`deaddrop`, `ih`), and an app 
 
 Based on the [Postgres docs](https://www.postgresql.org/docs/current/ddl.html) and the wiki's [Don't Do This](https://wiki.postgresql.org/wiki/Don't_Do_This) page.
 
-## Normal form
+## Normalisation
 
-Default target is **BCNF**: every determinant is a candidate key. In plain words, each fact lives in one place, and every column depends on the key, the whole key, and nothing but the key.
+Normalise to get rid of real update anomalies and duplicated facts that can drift. Roughly 3NF/BCNF where it pays off. It's a guide, not a score to max out.
 
-Exceptions are fine, but they have to be one of these named ones, and each one needs a short written reason in a comment in the migration or an ADR:
+The rule: **if two copies can disagree and it would matter, fix it. otherwise, keep it simple.**
 
-* **read-side denormalisation.** cached totals, materialised views, search projections. the source of truth lives somewhere else. say how it's kept in sync (trigger, refresh job, rebuilt on write)
-* **external or on-behalf-of data, kept as received.** anything we store for someone else or take in from outside: third-party API payloads, imported files, webhooks, other systems' records. keep it raw or as a snapshot, e.g. `payload jsonb` (or `bytea` for opaque blobs) plus `source`, `source_version`, `received_at` and the external id. that row is the system of record for "what they sent", so don't normalise it and don't update it in place. pull out only the fields we own or query on, into our own tables, with a reference back to the raw row
-* **truly schemaless.** `jsonb` for data that really has no fixed shape (user-defined attributes, provider metadata we just show). once you filter, join or index on a key regularly, promote it to a real column
-* **snapshots and what-if inputs.** values captured on purpose at a point in time, like scenario inputs or a quote. they're facts about that snapshot, not copies of the live data
+### What we don't do
+
+* split tables for purity. addresses, names and small sets of values stay as columns
+* lookup tables for tiny fixed enums. use a `CHECK` constraint or a Postgres enum
+* chase 4NF, 5NF or 6NF
+* add joins nobody needs
+
+### Fine by default, no ADR needed
+
+* **derived or cached columns**, when they're cheap and stay correct. prefer a generated column (`GENERATED ALWAYS AS (...) STORED`), so it can't drift
+* **snapshots and copies that are point-in-time on purpose.** scenario inputs, quotes, what a price was when you bought. they're facts about that moment, not copies of the live data
+* **read-side denormalisation for a real query need.** cached totals, materialised views, search projections, with the source of truth somewhere else
+* **external or on-behalf-of data, kept as received.** anything we store for someone else or take in from outside: third-party API payloads, imported files, webhooks, other systems' records. keep it raw or as a snapshot, e.g. `payload jsonb` (or `bytea` for opaque blobs) plus `source`, `source_version`, `received_at` and the external id. that row is the record of "what they sent", so don't normalise it and don't update it in place. pull out only the fields we own or query on, into our own tables, with a reference back to the raw row
+* **`jsonb` for data that really has no fixed shape.** once you filter, join or index on a key regularly, promote it to a real column
+
+### When to write it down
+
+Only when a choice risks the data disagreeing with itself: a hand-maintained copy that the app has to keep in sync, the same fact stored in two live tables, or a cross-row rule the schema can't enforce. Put one line in the migration comment saying why and what keeps it right, or write an ADR if it's a big call. Everyday pragmatic choices don't need paperwork.
 
 ## Types
 
@@ -23,7 +37,7 @@ Exceptions are fine, but they have to be one of these named ones, and each one n
 * rates and percentages are integer basis points, with the unit in the name (`management_fee_bps`)
 * `boolean` for flags, not `0`/`1` integers
 * `text` with a `CHECK` if it needs a limit, not `varchar(n)`
-* enums are `text` plus a `CHECK (x IN (...))`, which is easier to change than `CREATE TYPE ... AS ENUM`. pick one case for the values and stick to it
+* small fixed value sets are `text` plus a `CHECK (x IN (...))`, or a Postgres enum if the values almost never change. no lookup table. pick one case for the values and stick to it
 * `NULL` means unknown or not set. don't use `''` as a fake null
 
 ## Ids
