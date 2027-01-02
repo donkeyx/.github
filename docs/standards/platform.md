@@ -1,0 +1,82 @@
+# Platform
+
+The shared bits every service gets, so a new repo is boring in the good way. Pragmatism over purity applies here too.
+
+## New repos
+
+* start from [donkeyx/go-service-template](https://github.com/donkeyx/go-service-template). it already follows these docs, so you delete what you don't need rather than adding what you forgot
+
+## Make targets
+
+Every repo has these, and they do the same thing everywhere:
+
+| target | does |
+| --- | --- |
+| `make dev` | brings up Postgres and the app locally, using `.env.example` |
+| `make test` | `go test -race -count=1 ./...` |
+| `make lint` | golangci-lint with the shared config |
+| `make build` | builds the binary (and the image, if the repo has one) |
+| `make run` | runs the binary against whatever is already running |
+
+Extra targets are fine. These five always exist.
+
+## Data formats
+
+* store UTC. RFC 3339 on the wire. Adelaide time only when it's displayed
+* money is integer `_cents`
+* new table ids are UUIDv7 in a `uuid` column named `<table>_id` (see [naming](naming.md#database))
+* errors are RFC 9457 problem details
+* pagination is cursor-based with `limit`: `?limit=50&cursor=…`, and the response gives back `next_cursor` (empty on the last page). no offset paging
+* deprecation: a deprecated endpoint or field sends `Deprecation` and `Sunset` headers ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745), [RFC 8594](https://www.rfc-editor.org/rfc/rfc8594)), gets marked deprecated in the OpenAPI spec, and is removed in the next major
+
+## Secrets
+
+* never in a repo. not in `.env.example`, values files or tests. push protection stays on
+* how they get into k8s will be one pattern for everything: **TBD with protector bot**. until then keep doing what each repo does now
+
+## Containers
+
+* multi-stage build. a Go builder, then distroless (`static` for CGO-free builds) as a non-root numeric user
+* `FROM` pinned by digest (Renovate bumps it)
+* OCI labels (`org.opencontainers.image.source`, `.version`, `.revision`, `.title`). the docker workflow's metadata step sets them
+
+## Helm
+
+* charts start from a `helm create <repo>` scaffold, trimmed to what the service actually uses. keep `_helpers.tpl`, the standard `app.kubernetes.io/*` labels and the usual values shape (`image`, `service`, `resources`, `podSecurityContext`, `securityContext`, ...). delete ingress, hpa or serviceaccount if you don't use them
+* required on every workload: liveness and readiness probes (`/healthz`, `/readyz`), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
+* chart, release and namespace are the repo name (see [naming](naming.md#repos-images-and-kubernetes))
+
+## Observability names
+
+* every log line has `time`, `level`, `msg`, `service`, `version`, plus `trace_id` and `span_id` inside a request
+* levels are `debug`, `info`, `warn` and `error`, with the same meaning as in [Go](go.md#logging)
+* metrics follow the Prometheus naming: snake_case, prefixed with the app, unit as a suffix, and `_total` on counters, e.g. `deaddrop_secrets_created_total`, `http_server_request_duration_seconds`
+
+## Testing
+
+* table tests for logic
+* store tests hit a real Postgres (a CI service container, and the one `make dev` brings up locally). no mocked db
+* tests live next to the code they test (`loan.go`, `loan_test.go`)
+
+## Environments
+
+| environment | what runs there | how it gets there |
+| --- | --- | --- |
+| `dev` | your machine | `make dev` |
+| `staging` | the rc | `vX.Y.Z-rc.N` tag |
+| `prod` | the promoted release | Promote workflow |
+
+The same three names everywhere: GitHub Environments, Helm values files (`values-staging.yaml`, `values-prod.yaml`), namespaces if they're split, and dashboards. The existing `production` and `deployment` GitHub Environments keep working, so rename them when the deploy workflow gets reworked.
+
+## Dependencies
+
+* stdlib first
+* a new dependency needs a one-line reason in the PR: what it does that we'd otherwise write and maintain ourselves
+
+## Not now
+
+* feature flags
+* monorepo tooling
+* a docs site
+
+Revisit these when there's a real need, not before.

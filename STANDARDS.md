@@ -5,6 +5,7 @@ This is the short list I actually follow across the donkeyx repos.
 The longer versions live in `docs/standards`:
 
 * [Naming](docs/standards/naming.md): one naming chain from table to type to API to image to namespace, so knowing one name gets you the rest
+* [Platform](docs/standards/platform.md): repo template, make targets, data formats, secrets, containers, Helm, observability names, testing, environments, dependencies
 * [Go](docs/standards/go.md): modules, packages, layout, errors, context, slog, config, tests, lint
 * [Dev patterns](docs/standards/dev-patterns.md): PRs, commits, ADRs, HTTP APIs, observability
 * [Databases](docs/standards/databases.md): normalising with sense (what we don't do, what's fine), types, ids, constraints, migrations

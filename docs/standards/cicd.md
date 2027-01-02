@@ -59,5 +59,5 @@ Convention over configuration: the same file names and `name:` in every repo, so
 ## Deploys
 
 * one reusable `deploy.yml`: `helm upgrade --install --atomic --wait`, then a smoke test against the real URL, with artifacts kept on failure
-* GitHub Environments `staging` and `production`, each with its own secrets
+* GitHub Environments `staging` and `prod`, each with its own secrets (see [platform](platform.md#environments)). the current `production`/`deployment` ones get renamed when this lands
 * redeploying an existing version is a `workflow_dispatch` with the version, and doesn't rebuild
