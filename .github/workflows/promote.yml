@@ -267,6 +267,23 @@ jobs:
         if: ${{ inputs.images }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # crane copy moves the manifest bytes as they are, so the digest stays the
+      # same for a single image and for an index. imagetools create wraps a
+      # single image in an index and the digest changes.
+      - name: Install crane
+        if: ${{ inputs.images }}
+        env:
+          CRANE_VERSION: v0.22.1
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+        run: |
+          set -euo pipefail
+          curl -sSfL -o /tmp/crane.tgz "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  /tmp/crane.tgz" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/crane"
+          tar -xzf /tmp/crane.tgz -C "${RUNNER_TEMP}/crane" crane
+          echo "${RUNNER_TEMP}/crane" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/crane/crane" version
+
       - name: Log in to Docker Hub
         if: ${{ inputs.images && inputs.push-dockerhub && vars.DOCKERHUB_USERNAME != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -350,19 +367,18 @@ jobs:
               exit 1
             fi
 
-            local args=()
+            local retagged=0
             for t in "${tags[@]}"; do
               dest="$(probe_digest "${image}:${t}")"
               if [ "${dest}" = "${got}" ]; then
                 echo "${image}:${t} already at ${got}"
               else
                 echo "${image}:${t} is ${dest:-missing}, retagging"
-                args+=(-t "${image}:${t}")
+                crane copy "${image}@${got}" "${image}:${t}"
+                retagged=1
               fi
             done
-            if [ "${#args[@]}" -gt 0 ]; then
-              docker buildx imagetools create "${args[@]}" "${image}@${got}"
-            else
+            if [ "${retagged}" = "0" ]; then
               echo "all ${image} tags already at ${got}, nothing to push"
             fi
 
