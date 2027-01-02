@@ -47,6 +47,7 @@ The longer versions live in `docs/standards`:
 ## Dev patterns
 
 * loose coupling, high cohesion, convention over configuration. the rest hangs off these ([principles](docs/standards/dev-patterns.md#principles))
+* no ceremony: no getters/setters or `GetFoo`, no single-implementation interfaces, no factory/manager/builder layers. abstractions earn their place
 * services are ports and adapters lite: feature packages under `internal/` with transport, service and store, consumer-side interfaces and constructor wiring in main. CLIs just get `cmd/` plus a couple of internal packages
 * functional core, imperative shell. 12-factor env config. extract on the second consumer, not before
 * small PRs, squash merged, conventional prefix on the title

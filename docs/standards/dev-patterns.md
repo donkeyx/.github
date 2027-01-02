@@ -32,6 +32,16 @@ Every repo looks and runs the same, so there's nothing to relearn.
 * HTTP services listen on `:8080` by default, with `/livez`, `/readyz`, `/metrics` (when exposed) and `/openapi.json` at the same paths
 * the same workflow file names and job ids in every repo (see [CI/CD](cicd.md))
 
+### What we don't do
+
+No ceremony for its own sake. Every abstraction has to earn its place.
+
+* no Java-style getters and setters. use exported fields, and add a method only when it protects an invariant
+* no `GetFoo()`. in Go the getter is `Foo()`, and the setter is `SetFoo()` if you really need one
+* no interface with one implementation "just in case". add the interface when the second implementation, or a real test seam, turns up
+* no `Factory`, `Manager`, `Builder`, `Helper` or `Impl` types without a real need. a `New` func and a struct cover most things
+* no patterns picked up front. refactor toward one when the need actually shows up
+
 The rest of this doc, and the [Go](go.md), [databases](databases.md) and [CI/CD](cicd.md) docs, are these three applied to one area.
 
 ## How we structure code
