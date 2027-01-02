@@ -12,7 +12,7 @@ Every repo has these, and they do the same thing everywhere:
 
 | target | does |
 | --- | --- |
-| `make dev` | brings up Postgres and the app locally, using `.env.example` |
+| `make dev` | brings up Postgres, runs `migrate` and starts the app locally, using `.env.example` |
 | `make test` | `go test -race -count=1 ./...` |
 | `make lint` | golangci-lint with the shared config |
 | `make build` | builds the binary (and the image, if the repo has one) |
@@ -45,6 +45,7 @@ Extra targets are fine. These five always exist.
 * charts start from a `helm create <repo>` scaffold. keep `_helpers.tpl`, the standard `app.kubernetes.io/*` labels and the usual values shape (`image`, `service`, `resources`, `podSecurityContext`, `securityContext`, ...)
 * keep the scaffold's ingress, hpa and serviceAccount templates, switched off by default in values (`ingress.enabled: false`, `autoscaling.enabled: false`, `serviceAccount.create: false`) and turned on through values when a service needs them
 * add an optional Gateway API `HTTPRoute` template, off by default (`httpRoute.enabled: false`, with `parentRefs` and `hostnames` in values). it's ready for the Istio setup, since Istio supports Gateway API
+* services with a db ship a `migrate` hook Job (`pre-install,pre-upgrade`, same image). see [databases](databases.md#running-them)
 * required on every workload: liveness and readiness probes (`/healthz`, `/readyz`), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
 * chart, release and namespace are the repo name (see [naming](naming.md#repos-images-and-kubernetes))
 

@@ -64,7 +64,7 @@ See [naming](naming.md#database): singular snake_case tables (the table is the t
 * every FK column gets an index, unless a PK or unique index already starts with it
 * partial indexes for sparse columns (`WHERE x IS NOT NULL`)
 * don't index on a guess. add one when a query needs it, and say which query in the migration
-* on big live tables use `CREATE INDEX CONCURRENTLY` in its own migration, outside a transaction
+* indexes on existing tables use `CREATE INDEX CONCURRENTLY`, in a migration file of their own marked `-- migrate:no-transaction` (see [migrations](#migrations)). a brand new empty table can create its indexes normally in the same file
 
 ## Timestamps
 
@@ -74,10 +74,56 @@ See [naming](naming.md#database): singular snake_case tables (the table is the t
 
 ## Migrations
 
-* forward-only. no down migrations. fix a bad one with a new one
-* files are `NNNNNN_short_name.up.sql`, embedded with `go:embed`, applied in order in a transaction, and recorded in `schema_migrations`
+Forward-only, and written so the old and new app can run against the same schema at the same time. A bad release rolls back the image, not the schema.
+
+### Files
+
+* `NNNNNN_short_name.up.sql`, embedded with `go:embed`, applied in order and recorded in `schema_migrations`. no down migrations. fix a bad one with a new one
 * never edit a migration that has run anywhere that matters
-* each file starts with a comment saying why, and any normal-form exception goes there too
-* breaking changes are expand then contract: add the new thing, backfill, switch the app, drop the old thing in a later release. old and new pods run side by side during a rollout
-* apply them at startup or in a job before the rollout, not by hand
-* CI runs them against a real Postgres on the same major as prod
+* each file starts with a comment saying why, plus `expand` or `contract` if it's part of a parallel change
+* each file runs in its own transaction, unless its first line is `-- migrate:no-transaction` (needed for `CREATE INDEX CONCURRENTLY`)
+* the runner sets `lock_timeout = '5s'` so a migration waiting on a busy table fails fast instead of queueing every query behind it. a file can override it with its own `SET lock_timeout`
+
+### Expand and contract
+
+* **additive changes are one release:** a new table, a nullable column or a column with a default, a new index
+* **destructive changes are two releases:** rename, type change, drop, or adding `NOT NULL` to an existing column
+  * **expand:** add the new column or table alongside the old one and backfill it. the app writes both and reads the new one, falling back to the old one for rows the old image wrote during the rollout. the old image still works untouched
+  * **contract:** once nothing runs the old image, a later release backfills the stragglers and drops the old column or table
+
+Worked example: `repay_scenario.start_on` is `TEXT` and should be a `date`.
+
+```sql
+-- 000023_repay_scenario_start_on_date.up.sql
+-- expand: start_on is TEXT, add a real date next to it. the old column goes in a later release
+ALTER TABLE ih.repay_scenario ADD COLUMN start_on_new date;
+UPDATE ih.repay_scenario SET start_on_new = start_on::date WHERE start_on_new IS NULL;
+```
+
+The app in that release writes `start_on` and `start_on_new`, and reads `COALESCE(start_on_new, start_on::date)`.
+
+```sql
+-- 000027_repay_scenario_start_on_contract.up.sql
+-- contract: nothing reads the TEXT start_on any more
+UPDATE ih.repay_scenario SET start_on_new = start_on::date WHERE start_on_new IS NULL;
+ALTER TABLE ih.repay_scenario ALTER COLUMN start_on_new SET NOT NULL;
+ALTER TABLE ih.repay_scenario DROP COLUMN start_on;
+ALTER TABLE ih.repay_scenario RENAME COLUMN start_on_new TO start_on;
+```
+
+The app in that release reads and writes `start_on` as a `date`. The rename at the end means pods still on the expand release break for the few seconds of the rollout. That's fine for our stuff. If it ever isn't, keep the `_new` name or do the rename in a third release.
+
+### Running them
+
+* the binary has a `migrate` subcommand (`dead-drop migrate`) that applies anything pending and exits
+* the Helm chart runs it as a `pre-install,pre-upgrade` hook Job with the same image and env, `backoffLimit: 0`, and `hook-delete-policy: before-hook-creation,hook-succeeded`. if the chart creates the db secret itself, that secret needs to be a hook with a lower weight, or it won't exist yet
+* the runner takes `pg_advisory_xact_lock` in each transaction (and the session-level `pg_advisory_lock` around no-transaction files), so two runners can't collide
+* a failed migration fails the Job, which fails the upgrade. the new pods never start and the old ones keep serving
+* on startup the app only checks that the schema is at least the newest migration it embeds. if it isn't, readiness fails with a clear message. it never migrates on boot in prod
+* `make dev` runs `migrate` before starting the app, so local stays zero-config
+* CI runs every migration against a real Postgres on the same major as prod
+
+### Backups
+
+* handled at the platform level (scheduled snapshots and point-in-time recovery). no manual dump before each deploy
+* expand and contract is what makes a deploy safe to roll back. the backup is for disasters
