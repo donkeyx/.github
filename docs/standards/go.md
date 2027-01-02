@@ -13,6 +13,9 @@ How I write Go in the donkeyx repos. It's the short version of [Effective Go](ht
 
 ## Packages and layout
 
+Name lookups are in [naming](naming.md#go).
+
+
 This is high cohesion and loose coupling from [dev patterns](dev-patterns.md#principles) applied to Go.
 
 

@@ -57,10 +57,7 @@ Only when a choice risks the data disagreeing with itself: a hand-maintained cop
 
 ## Naming
 
-* `snake_case` everything. new tables are singular (`holding`, `loan`). don't rename existing ones just for this
-* the primary key is `<table>_id`, and foreign keys use the same name as the column they point at
-* let Postgres name constraints (`_pkey`, `_fkey`, `_key`, `_check`). indexes are `<table>_<cols>_idx`
-* times end in `_at` (`timestamptz`) and dates end in `_on` (`date`)
+See [naming](naming.md#database): plural snake_case tables, `id` primary keys, `<singular>_id` foreign keys, `_at`/`_on`/`is_`/`_cents`/units in the name, and `<table>_<cols>_idx` indexes.
 
 ## Indexes
 
