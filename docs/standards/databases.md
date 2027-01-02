@@ -89,32 +89,85 @@ Forward-only, and written so the old and new app can run against the same schema
 
 ### Expand and contract
 
-* **additive changes are one release:** a new table, a nullable column or a column with a default, a new index
-* **destructive changes are two releases:** rename, type change, drop, or adding `NOT NULL` to an existing column
-  * **expand:** add the new column or table alongside the old one and backfill it. the app writes both and reads the new one, falling back to the old one for rows the old image wrote during the rollout. the old image still works untouched
-  * **contract:** once nothing runs the old image, a later release backfills the stragglers and drops the old column or table
+Zero-downtime releases are a hard rule. During a rollout, the previous release's pods and the new ones run against the same schema. So every migration has to work with both, and nothing is ever dropped, renamed or retyped while the previous release still reads or writes it.
 
-Worked example: `repay_scenario.start_on` is `TEXT` and should be a `date`.
+* **additive changes are one release:** a new table, a nullable column or a column with a default, a new index
+* **a rename is two releases:**
+  * **R1:** add the new column, keep the two in sync, and switch the app to the new name
+  * **R2:** drop the old column
+* **a type change that keeps the column name is three releases:**
+  * **R1:** add `x_new`. dual-write, read `x_new`
+  * **R2:** drop the old `x`, add the final `x`, backfill it, dual-write `x_new` and `x`, and read `x`
+  * **R3:** drop `x_new`
+* adding `NOT NULL` to an existing column: R1 writes it everywhere and backfills, R2 adds the constraint
+
+Dual-writing is done by a small sync trigger, not by the app. That way each release only touches its own column, and the previous release's pods still get theirs filled in. If the app does the dual-write itself, you need an extra "stop writing the old one" release before every drop, or the previous pods' writes fail.
+
+rc/promote keeps the extra releases cheap: each step is just an rc and a promote.
+
+Worked example: `repay_scenario.start_on` is `TEXT` and should be a `date`, under the same name.
 
 ```sql
 -- 000023_repay_scenario_start_on_date.up.sql
--- expand: start_on is TEXT, add a real date next to it. the old column goes in a later release
+-- expand 1/3: add start_on_new as a date. the trigger keeps both in sync, so R0 pods
+-- (writing TEXT start_on) and R1 pods (writing start_on_new) both work
 ALTER TABLE ih.repay_scenario ADD COLUMN start_on_new date;
-UPDATE ih.repay_scenario SET start_on_new = start_on::date WHERE start_on_new IS NULL;
+UPDATE ih.repay_scenario SET start_on_new = start_on::date;
+
+CREATE FUNCTION ih.repay_scenario_sync_start_on() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.start_on_new IS NULL THEN NEW.start_on_new := NEW.start_on::date;
+    ELSE NEW.start_on := NEW.start_on_new::text; END IF;
+  ELSIF NEW.start_on IS DISTINCT FROM OLD.start_on THEN
+    NEW.start_on_new := NEW.start_on::date;
+  ELSIF NEW.start_on_new IS DISTINCT FROM OLD.start_on_new THEN
+    NEW.start_on := NEW.start_on_new::text;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER repay_scenario_sync_start_on_trg BEFORE INSERT OR UPDATE ON ih.repay_scenario
+  FOR EACH ROW EXECUTE FUNCTION ih.repay_scenario_sync_start_on();
 ```
 
-The app in that release writes `start_on` and `start_on_new`, and reads `COALESCE(start_on_new, start_on::date)`.
+The R1 app reads and writes `start_on_new` only.
 
 ```sql
--- 000027_repay_scenario_start_on_contract.up.sql
--- contract: nothing reads the TEXT start_on any more
-UPDATE ih.repay_scenario SET start_on_new = start_on::date WHERE start_on_new IS NULL;
-ALTER TABLE ih.repay_scenario ALTER COLUMN start_on_new SET NOT NULL;
+-- 000027_repay_scenario_start_on_date_swap.up.sql
+-- expand 2/3: swap TEXT start_on for a date start_on. R1 pods still use start_on_new,
+-- so the trigger keeps syncing (same function, now date to date, no casts)
+DROP TRIGGER repay_scenario_sync_start_on_trg ON ih.repay_scenario;
 ALTER TABLE ih.repay_scenario DROP COLUMN start_on;
-ALTER TABLE ih.repay_scenario RENAME COLUMN start_on_new TO start_on;
+ALTER TABLE ih.repay_scenario ADD COLUMN start_on date;
+UPDATE ih.repay_scenario SET start_on = start_on_new;
+CREATE OR REPLACE FUNCTION ih.repay_scenario_sync_start_on() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.start_on := COALESCE(NEW.start_on, NEW.start_on_new);
+    NEW.start_on_new := NEW.start_on;
+  ELSIF NEW.start_on IS DISTINCT FROM OLD.start_on THEN
+    NEW.start_on_new := NEW.start_on;
+  ELSIF NEW.start_on_new IS DISTINCT FROM OLD.start_on_new THEN
+    NEW.start_on := NEW.start_on_new;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER repay_scenario_sync_start_on_trg BEFORE INSERT OR UPDATE ON ih.repay_scenario
+  FOR EACH ROW EXECUTE FUNCTION ih.repay_scenario_sync_start_on();
+ALTER TABLE ih.repay_scenario ALTER COLUMN start_on SET NOT NULL;
 ```
 
-The app in that release reads and writes `start_on` as a `date`. The rename at the end means pods still on the expand release break for the few seconds of the rollout. That's fine for our stuff. If it ever isn't, keep the `_new` name or do the rename in a third release.
+The R2 app reads and writes `start_on` (a `date`) only.
+
+```sql
+-- 000031_repay_scenario_start_on_date_contract.up.sql
+-- contract 3/3: R2 pods never touch start_on_new
+DROP TRIGGER repay_scenario_sync_start_on_trg ON ih.repay_scenario;
+DROP FUNCTION ih.repay_scenario_sync_start_on();
+ALTER TABLE ih.repay_scenario DROP COLUMN start_on_new;
+```
+
+Each step only drops what the release before it had already stopped using, so there's never a blip.
 
 ### Running them
 

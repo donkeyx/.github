@@ -58,6 +58,7 @@ Convention over configuration: the same file names and `name:` in every repo, so
 
 ## Deploys
 
+* zero downtime is the rule. schema changes follow expand and contract (see [databases](databases.md#expand-and-contract)), and rc/promote makes the extra releases cheap
 * migrations run first, as the chart's pre-upgrade hook Job (see [databases](databases.md#running-them)). a failed migration fails the deploy and the old pods keep serving
 * one reusable `deploy.yml`: `helm upgrade --install --atomic --wait`, then a smoke test against the real URL, with artifacts kept on failure
 * GitHub Environments `staging` and `prod`, each with its own secrets (see [platform](platform.md#environments)). the current `production`/`deployment` ones get renamed when this lands

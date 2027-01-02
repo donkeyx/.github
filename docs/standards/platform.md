@@ -76,9 +76,17 @@ The same three names everywhere: GitHub Environments, Helm values files (`values
 * stdlib first
 * a new dependency needs a one-line reason in the PR: what it does that we'd otherwise write and maintain ourselves
 
+## Feature flags
+
+Not needed yet. Expand and contract plus rc/promote already give us zero-downtime schema changes and deploys.
+
+When we do need to separate deploy from release (gradual rollouts, kill switches, dark launches):
+
+* start with typed booleans in the config struct (`IH_NEW_DASHBOARD=true`)
+* if that outgrows itself, use [OpenFeature](https://openfeature.dev/) with a self-hosted [flagd](https://flagd.dev/). it's CNCF, k8s-native, and no SaaS
+
 ## Not now
 
-* feature flags
 * monorepo tooling
 * a docs site
 
