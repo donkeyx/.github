@@ -47,6 +47,28 @@ Only when a choice risks the data disagreeing with itself: a hand-maintained cop
 * never expose sequential ids publicly
 * capability tokens (share links, sessions) are at least 128 random bits. store a hash if the token is the secret
 
+
+### Why UUIDv7
+
+* **time-ordered.** keyset pagination and batch jobs walk by id in creation order, and a time window can be scanned by id range. build the bounds from timestamps:
+
+  ```sql
+  -- lowest possible v7 id for a timestamp (ms precision)
+  -- (lpad(to_hex((extract(epoch FROM $1::timestamptz) * 1000)::bigint), 12, '0') || '70008000000000000000')::uuid
+  SELECT loan_id, created_at FROM ih.loan
+   WHERE loan_id >= $1 AND loan_id < $2   -- floor('2027-01-01'), floor('2027-01-02')
+   ORDER BY loan_id LIMIT 1000;
+  ```
+
+* **index friendly.** new ids land at the end of the b-tree, so there are far fewer page splits than with random v4
+* **globally unique.** merging, moving or copying data between databases or environments basically never conflicts
+* Postgres 18 has `uuidv7()` built in. in Go, `uuid.NewV7()` from `github.com/google/uuid`, when the app needs the id before the insert
+
+Caveats:
+
+* the timestamp is only millisecond precision, and the id gives away when the row was created. think before putting ids in public URLs where that leaks something
+* `created_at` stays the business timestamp. don't parse it back out of the id
+
 ## Constraints
 
 * every table has a primary key
