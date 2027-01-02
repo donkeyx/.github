@@ -42,7 +42,9 @@ Extra targets are fine. These five always exist.
 
 ## Helm
 
-* charts start from a `helm create <repo>` scaffold, trimmed to what the service actually uses. keep `_helpers.tpl`, the standard `app.kubernetes.io/*` labels and the usual values shape (`image`, `service`, `resources`, `podSecurityContext`, `securityContext`, ...). delete ingress, hpa or serviceaccount if you don't use them
+* charts start from a `helm create <repo>` scaffold. keep `_helpers.tpl`, the standard `app.kubernetes.io/*` labels and the usual values shape (`image`, `service`, `resources`, `podSecurityContext`, `securityContext`, ...)
+* keep the scaffold's ingress, hpa and serviceAccount templates, switched off by default in values (`ingress.enabled: false`, `autoscaling.enabled: false`, `serviceAccount.create: false`) and turned on through values when a service needs them
+* add an optional Gateway API `HTTPRoute` template, off by default (`httpRoute.enabled: false`, with `parentRefs` and `hostnames` in values). it's ready for the Istio setup, since Istio supports Gateway API
 * required on every workload: liveness and readiness probes (`/healthz`, `/readyz`), resource requests and limits, and a securityContext (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, drop all capabilities)
 * chart, release and namespace are the repo name (see [naming](naming.md#repos-images-and-kubernetes))
 
