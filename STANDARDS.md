@@ -2,6 +2,13 @@
 
 This is the short list I actually follow across the donkeyx repos.
 
+The longer versions live in `docs/standards`:
+
+* [Go](docs/standards/go.md): modules, packages, layout, errors, context, slog, config, tests, lint
+* [Dev patterns](docs/standards/dev-patterns.md): PRs, commits, ADRs, HTTP APIs, observability
+* [Databases](docs/standards/databases.md): BCNF and its named exceptions, types, ids, constraints, migrations
+* [CI/CD](docs/standards/cicd.md): workflow names, checks, the rc/promote flow, deploys
+
 ## Git and PRs
 
 * default branch is `master`
@@ -31,8 +38,24 @@ This is the short list I actually follow across the donkeyx repos.
 ## Go
 
 * `gofmt`, `go vet`, `go test -race`
-* `govulncheck` on the services that already run it
+* `govulncheck` and golangci-lint on every Go repo. the shared lint config is [`configs/golangci.yml`](configs/golangci.yml)
+* module path is `github.com/donkeyx/<repo>`, with `/vN` from v2 on
+* apps keep their packages under `internal/`, binaries in `cmd/<name>/`
+* `log/slog`, errors wrapped with `%w`, ctx first on anything doing I/O
 * CodeQL on the Go repos, including a weekly schedule
+
+## Dev patterns
+
+* small PRs, squash merged, conventional prefix on the title
+* ADRs in `docs/adr/` for the big calls ([template](docs/adr/0000-template.md))
+* HTTP APIs on huma v2 and `net/http`: OpenAPI 3.1 from code, RFC 9457 errors
+* OpenTelemetry everywhere, with `trace_id` in the logs
+
+## Databases
+
+* BCNF by default. exceptions are one of the named ones in [databases](docs/standards/databases.md), with the reason written in the migration or an ADR
+* data we store for others or ingest from outside stays as received (jsonb plus source, version, received_at). we only normalise the bits we own or query on
+* forward-only migrations, `timestamptz`, real FKs, uuid ids
 
 ## Releases
 

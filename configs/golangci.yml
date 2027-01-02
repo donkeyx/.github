@@ -1,0 +1,64 @@
+# shared golangci-lint v2 config for the donkeyx Go repos.
+# copy it into a repo as .golangci.yml. only add repo specific excludes
+# below it, with a comment saying why.
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - sloglint
+    - unconvert
+    - usestdlibvars
+  settings:
+    errcheck:
+      exclude-functions:
+        - (net/http.ResponseWriter).Write
+    gosec:
+      excludes:
+        - G104 # errcheck already covers this
+        - G115 # int conversion overflow, mostly noise on sizes and ports
+    revive:
+      rules:
+        - name: var-naming
+        - name: error-strings
+        - name: error-naming
+        - name: receiver-naming
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: redefines-builtin-id
+    sloglint:
+      kv-only: true
+      key-naming-case: snake
+      static-msg: true
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - noctx
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/donkeyx
