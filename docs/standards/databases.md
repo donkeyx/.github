@@ -146,6 +146,14 @@ Dual-writing is done by a small sync trigger, not by the app. That way each rele
 
 Backfill by touching rows. Once the sync trigger is in place, `UPDATE t SET old_col = old_col` fires it on every row and fills the new column. There's no separate backfill logic, and the trigger is the one place the mapping lives.
 
+Verify each step straight away, don't wait days and hope. Once a release is out, force the path and check it:
+
+* run a query over every row that counts where the new column `IS DISTINCT FROM` what the old one maps to. it has to be 0
+* fire the trigger on purpose, a real write or a no-op touch on one row, and check the new column followed it
+* before a drop, check nothing still reads or writes the old column (grep the code, `pg_stat_statements` if it's on)
+
+If those pass, ship the next release. Only wait when the behaviour depends on inputs you can't force, like a monthly job, a rare code path or a traffic pattern. Most of the time you can force it.
+
 * **batched is the default for every table:** 1,000 rows by primary key range, one transaction each, with a 1s sleep between batches. WAL stays gentle, autovacuum gets room, and no row stays locked for long. both numbers can be tuned per migration
 * judge by write traffic and lock duration, not by size. a single `UPDATE` holds a row lock on every row it touches until it commits, so even a small hot table blocks writers (lock waits, timeouts, possible deadlocks)
 * a single statement is a judgement call, only for a cold table (little write traffic) where it finishes in well under a second. say why in the migration
