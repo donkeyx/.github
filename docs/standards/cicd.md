@@ -4,7 +4,7 @@ How the pipelines fit together. The short rules are in [STANDARDS.md](../../STAN
 
 ## Workflow files
 
-Same file names and `name:` in every repo, so the Actions tab reads the same everywhere:
+Convention over configuration: the same file names and `name:` in every repo, so the Actions tab reads the same everywhere:
 
 | file | name | what |
 | --- | --- | --- |

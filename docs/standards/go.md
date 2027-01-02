@@ -13,6 +13,9 @@ How I write Go in the donkeyx repos. It's the short version of [Effective Go](ht
 
 ## Packages and layout
 
+This is high cohesion and loose coupling from [dev patterns](dev-patterns.md#principles) applied to Go.
+
+
 * package names are short, lowercase, one word. no underscores or mixedCaps. a hyphenated repo gets a squashed name (`tcp-wait` is `package tcpwait`)
 * name packages for what they provide. no `util`, `common`, `helpers`, `misc`, `types`, `models`
 * no stutter. `store.Config`, not `store.StoreConfig`. `config.Load`, not `config.LoadConfig`
@@ -22,6 +25,8 @@ How I write Go in the donkeyx repos. It's the short version of [Effective Go](ht
 * libraries: the public package sits at the module root. helpers it doesn't want to export go in `internal/`
 * no `pkg/` folder, it doesn't add anything
 * start with one package and split when something has a clear boundary, not by layer (`handlers`, `models`, `services`)
+* define interfaces in the package that consumes them, keep them to a method or two, and return concrete types
+* no package-level mutable state and no `init()` side effects. wire everything up in `main` and pass it in
 
 ## Errors
 
