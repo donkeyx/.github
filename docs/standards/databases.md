@@ -66,8 +66,14 @@ Only when a choice risks the data disagreeing with itself: a hand-maintained cop
 
 Caveats:
 
-* the timestamp is only millisecond precision, and the id gives away when the row was created. think before putting ids in public URLs where that leaks something
+* the timestamp is only millisecond precision, and the id gives away when the row was created
 * `created_at` stays the business timestamp. don't parse it back out of the id
+
+### Ids in URLs
+
+* UUIDv7 in URLs is fine (`/loans/{loan_id}`). all it gives away is the creation time, access is always checked, and it doesn't leak counts the way serial ids do
+* capability URLs, where having the link is what grants access (share links, secret links), never use the primary key. they get a separate random token, at least 128 bits from `crypto/rand` and base64url encoded. that way access doesn't depend on how random the id is, and the link can be revoked or rotated without touching the row
+* dead-drop already does this: its ids are 128 random bits (`mintID` in `server/server.go`), and the decryption key sits in the URL fragment, so it never reaches the server. it's a deliberate exception to "new ids are UUIDv7", and its ids stay random
 
 ## Constraints
 

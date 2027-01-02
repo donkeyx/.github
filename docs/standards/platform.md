@@ -25,6 +25,7 @@ Extra targets are fine. These five always exist.
 * store UTC. RFC 3339 on the wire. Adelaide time only when it's displayed
 * money is integer `_cents`
 * new table ids are UUIDv7 in a `uuid` column named `<table>_id` (see [naming](naming.md#database))
+* UUIDv7 ids are fine in URLs. capability links (share or secret links) use a separate 128-bit random token instead, never the primary key (see [databases](databases.md#ids-in-urls))
 * errors are RFC 9457 problem details
 * pagination is cursor-based with `limit`: `?limit=50&cursor=…`, and the response gives back `next_cursor` (empty on the last page). no offset paging
 * deprecation: a deprecated endpoint or field sends `Deprecation` and `Sunset` headers ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745), [RFC 8594](https://www.rfc-editor.org/rfc/rfc8594)), gets marked deprecated in the OpenAPI spec, and is removed in the next major
