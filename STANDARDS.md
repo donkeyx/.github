@@ -82,6 +82,31 @@ The longer versions live in `docs/standards`:
 * staging deploys hang off the rc run. production deploys hang off a successful promote, not off the final tag push
 * promote has to work from the Actions UI and from `POST /repos/{owner}/{repo}/actions/workflows/promote.yml/dispatches` with a PAT
 
+## Staging
+
+* staging is production's shape, smaller: namespace `<app>-staging`, same Helm release name as prod, 1 replica, no PDB, its own database and db user on the same Postgres, and its own copies of the app secrets. never reuse prod secrets
+* staging is locked down harder than live. it's behind Cloudflare Access, and only I can log in (one-time PIN to my email). CI smoke tests get through with an Access service token (`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` on the `staging` environment)
+* staging sends `X-Robots-Tag: noindex, nofollow`
+* the deploy SA is `<app>-github-deploy` in the staging namespace, with the same RBAC as prod. it's cluster bootstrap, applied with kubectl, not Helm
+* GitHub Environments are staging and production, each with its own `KUBECONFIG` and `HELM_VALUES`, and the env URL set on the deploy job so it shows in Deployments
+
+the promotion path:
+
+```mermaid
+flowchart LR
+  pr[PR] --> ci[CI]
+  ci --> master[merge to master]
+  master --> rc[tag vX.Y.Z-rc.N]
+  rc --> build[build<br/>image built once]
+  build --> ds[deploy staging<br/>same digest]
+  ds --> ss[smoke staging<br/>through the Access service token]
+  ss --> gate{check staging<br/>digest passed staging smoke?}
+  gate -- no --> stop[promote refused]
+  gate -- yes --> promote[promote<br/>manual, retags the same digest]
+  promote --> dp[deploy production<br/>same digest]
+  dp --> sp[smoke production]
+```
+
 ## Renovate
 
 * extend `github>donkeyx/.github`

@@ -45,12 +45,32 @@ Convention over configuration: the same file names and `name:` in every repo, so
 
 ## Release flow
 
-1. merge to master. CI runs and Docker publishes `master` and `sha-<short>` only
-2. tag `vX.Y.Z-rc.N`. release builds the binaries and image once, and creates a GitHub pre-release with `SHA256SUMS` and attestations, plus rc and sha image tags
-3. staging deploys off the rc (once staging exists) and runs the smoke test
-4. run **Promote** with `rc-tag`. it's manual, runs in the `production` environment, retags the same digest as `vX.Y.Z`, `X.Y.Z`, `X.Y`, `X` and `latest`, copies the rc assets onto the final release and re-checks the checksums. no rebuild
-5. production deploys off a successful promote, never off a tag push
+one path, same in every repo:
 
+```mermaid
+flowchart LR
+  pr[PR] --> ci[CI]
+  ci --> master[merge to master]
+  master --> rc[tag vX.Y.Z-rc.N]
+  rc --> build[build<br/>image built once]
+  build --> ds[deploy staging<br/>same digest]
+  ds --> ss[smoke staging<br/>through the Access service token]
+  ss --> gate{check staging<br/>digest passed staging smoke?}
+  gate -- no --> stop[promote refused]
+  gate -- yes --> promote[promote<br/>manual, retags the same digest]
+  promote --> dp[deploy production<br/>same digest]
+  dp --> sp[smoke production]
+```
+
+1. open a PR. CI runs
+2. merge to master. CI runs and Docker publishes `master` and `sha-<short>` only
+3. tag `vX.Y.Z-rc.N`. the Release run builds the binaries and image once, and creates a GitHub pre-release with `SHA256SUMS` and attestations, plus rc and sha image tags
+4. the same run deploys that digest to staging (`deploy staging`) and runs the smoke test there (`smoke staging`), through the Access service token. a passed smoke records a GitHub Deployment in `staging` with the digest
+5. run **Promote** with `rc-tag`. it's manual. `check staging` refuses it unless that digest has a passed staging smoke. then `promote` retags the same digest as `vX.Y.Z`, `X.Y.Z`, `X.Y`, `X` and `latest`, copies the rc assets onto the final release and re-checks the checksums. no rebuild
+6. `deploy production` rolls the same digest, then `smoke production` checks the live site
+
+* job names in the run graph: `build`, `deploy staging`, `smoke staging`, `check staging`, `promote`, `deploy production`, `smoke production`
+* each deploy and smoke writes a job summary with the version, digest and env URL
 * the version only comes from the tag
 * release notes come from the `## [X.Y.Z]` section of `CHANGELOG.md` ([keep a changelog](https://keepachangelog.com/) style), otherwise GitHub generated notes
 * a plain `vX.Y.Z` tag with no rc is the escape hatch, and still builds
@@ -60,8 +80,9 @@ Convention over configuration: the same file names and `name:` in every repo, so
 
 * zero downtime is the rule. schema changes follow expand and contract (see [databases](databases.md#expand-and-contract)), and rc/promote makes the extra releases cheap
 * migrations run first, as the chart's pre-upgrade hook Job (see [databases](databases.md#running-them)). a failed migration fails the deploy and the old pods keep serving
-* one reusable `deploy.yml`: `helm upgrade --install --atomic --wait`, then a smoke test against the real URL, with artifacts kept on failure
-* GitHub Environments `staging` and `prod`, each with its own secrets (see [platform](platform.md#environments)). the current `production`/`deployment` ones get renamed when this lands
+* deploy jobs call the shared `deploy.yml`: `helm upgrade --install --wait`, then it checks the pods run the digest we meant to deploy. the smoke test runs after, against the real URL
+* GitHub Environments `staging` and `production`, each with its own secrets (see [platform](platform.md#environments)). set the env URL on the deploy job so each deploy shows in Deployments
+* required reviewers on environments only where the plan allows it. private repos on the free plan can't have them, so the manual Promote run is the gate there
 * redeploying an existing version is a `workflow_dispatch` with the version, and doesn't rebuild
 
 ## Verify every deploy

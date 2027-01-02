@@ -1,0 +1,64 @@
+name: Record staging smoke
+
+# leave a GitHub Deployment in the staging environment with the digest in its
+# payload, marked success or failure from the smoke result. the staging gate
+# reads these before a promote.
+
+description: Record whether the staging smoke passed for an image digest.
+
+inputs:
+  digest:
+    description: Image digest that was deployed to staging and smoke tested.
+    required: true
+  version:
+    description: Version that was smoke tested, e.g. 0.2.2-rc.1.
+    required: true
+  url:
+    description: Staging URL.
+    required: true
+  result:
+    description: Result of the smoke step, e.g. success or failure.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Record the staging smoke result
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DIGEST: ${{ inputs.digest }}
+        VERSION: ${{ inputs.version }}
+        URL: ${{ inputs.url }}
+        RESULT: ${{ inputs.result }}
+      run: |
+        set -euo pipefail
+        state=failure
+        if [ "${RESULT}" = "success" ]; then
+          state=success
+        fi
+        payload="$(jq -cn --arg digest "${DIGEST}" --arg version "${VERSION}" --arg run "${GITHUB_RUN_ID}" \
+          '{digest: $digest, version: $version, run: $run, smoke: "staging"}')"
+        id="$(gh api "repos/${GITHUB_REPOSITORY}/deployments" \
+          -f ref="${GITHUB_SHA}" \
+          -f environment=staging \
+          -F auto_merge=false \
+          -F required_contexts[]= \
+          -f description="staging smoke ${state} for ${VERSION}" \
+          -f payload="${payload}" \
+          --jq .id)"
+        gh api "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses" \
+          -f state="${state}" \
+          -f environment_url="${URL}" \
+          -f log_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+          --jq .state
+        {
+          echo "### smoke staging"
+          echo
+          echo "| | |"
+          echo "| --- | --- |"
+          echo "| version | \`${VERSION}\` |"
+          echo "| digest | \`${DIGEST}\` |"
+          echo "| url | ${URL} |"
+          echo "| smoke | ${state} |"
+        } >> "${GITHUB_STEP_SUMMARY}"
