@@ -103,6 +103,13 @@ Zero-downtime releases are a hard rule. During a rollout, the previous release's
 
 Dual-writing is done by a small sync trigger, not by the app. That way each release only touches its own column, and the previous release's pods still get theirs filled in. If the app does the dual-write itself, you need an extra "stop writing the old one" release before every drop, or the previous pods' writes fail.
 
+Backfill by touching rows. Once the sync trigger is in place, `UPDATE t SET old_col = old_col` fires it on every row and fills the new column. There's no separate backfill logic, and the trigger is the one place the mapping lives.
+
+* small tables: one statement is fine
+* large tables: batch by primary key, 1–5k rows per transaction, in a `-- migrate:no-transaction` file. that avoids long row locks, table bloat and WAL spikes
+* an `updated_at` trigger mustn't bump timestamps during the touch. have it skip when only the synced columns changed, or only set `updated_at` when the real columns are `IS DISTINCT FROM` their old values
+* the sync trigger has to fill the new column when it's `NULL`, not only when the old one changed, or the touch does nothing
+
 rc/promote keeps the extra releases cheap: each step is just an rc and a promote.
 
 Worked example: `repay_scenario.start_on` is `TEXT` and should be a `date`, under the same name.
@@ -112,14 +119,13 @@ Worked example: `repay_scenario.start_on` is `TEXT` and should be a `date`, unde
 -- expand 1/3: add start_on_new as a date. the trigger keeps both in sync, so R0 pods
 -- (writing TEXT start_on) and R1 pods (writing start_on_new) both work
 ALTER TABLE ih.repay_scenario ADD COLUMN start_on_new date;
-UPDATE ih.repay_scenario SET start_on_new = start_on::date;
 
 CREATE FUNCTION ih.repay_scenario_sync_start_on() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.start_on_new IS NULL THEN NEW.start_on_new := NEW.start_on::date;
     ELSE NEW.start_on := NEW.start_on_new::text; END IF;
-  ELSIF NEW.start_on IS DISTINCT FROM OLD.start_on THEN
+  ELSIF NEW.start_on IS DISTINCT FROM OLD.start_on OR NEW.start_on_new IS NULL THEN
     NEW.start_on_new := NEW.start_on::date;
   ELSIF NEW.start_on_new IS DISTINCT FROM OLD.start_on_new THEN
     NEW.start_on := NEW.start_on_new::text;
@@ -128,6 +134,9 @@ BEGIN
 END $$;
 CREATE TRIGGER repay_scenario_sync_start_on_trg BEFORE INSERT OR UPDATE ON ih.repay_scenario
   FOR EACH ROW EXECUTE FUNCTION ih.repay_scenario_sync_start_on();
+
+-- backfill: touch every row so the trigger fills start_on_new
+UPDATE ih.repay_scenario SET start_on = start_on;
 ```
 
 The R1 app reads and writes `start_on_new` only.
@@ -139,7 +148,6 @@ The R1 app reads and writes `start_on_new` only.
 DROP TRIGGER repay_scenario_sync_start_on_trg ON ih.repay_scenario;
 ALTER TABLE ih.repay_scenario DROP COLUMN start_on;
 ALTER TABLE ih.repay_scenario ADD COLUMN start_on date;
-UPDATE ih.repay_scenario SET start_on = start_on_new;
 CREATE OR REPLACE FUNCTION ih.repay_scenario_sync_start_on() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -147,13 +155,16 @@ BEGIN
     NEW.start_on_new := NEW.start_on;
   ELSIF NEW.start_on IS DISTINCT FROM OLD.start_on THEN
     NEW.start_on_new := NEW.start_on;
-  ELSIF NEW.start_on_new IS DISTINCT FROM OLD.start_on_new THEN
+  ELSIF NEW.start_on_new IS DISTINCT FROM OLD.start_on_new OR NEW.start_on IS NULL THEN
     NEW.start_on := NEW.start_on_new;
   END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER repay_scenario_sync_start_on_trg BEFORE INSERT OR UPDATE ON ih.repay_scenario
   FOR EACH ROW EXECUTE FUNCTION ih.repay_scenario_sync_start_on();
+
+-- backfill: touch the rows so the trigger fills the new start_on
+UPDATE ih.repay_scenario SET start_on_new = start_on_new WHERE start_on IS NULL;
 ALTER TABLE ih.repay_scenario ALTER COLUMN start_on SET NOT NULL;
 ```
 
@@ -168,6 +179,30 @@ ALTER TABLE ih.repay_scenario DROP COLUMN start_on_new;
 ```
 
 Each step only drops what the release before it had already stopped using, so there's never a blip.
+
+On a big table, the R1 touch goes in its own file and runs in batches:
+
+```sql
+-- migrate:no-transaction
+-- 000024_repay_scenario_start_on_backfill.up.sql
+-- backfill start_on_new in batches of 2000, one transaction each
+DO $$
+DECLARE
+  last_id text := '';
+  batch   text[];
+BEGIN
+  LOOP
+    SELECT array_agg(scenario_id ORDER BY scenario_id) INTO batch
+      FROM (SELECT scenario_id FROM ih.repay_scenario
+             WHERE scenario_id > last_id ORDER BY scenario_id LIMIT 2000) s;
+    EXIT WHEN batch IS NULL;
+    UPDATE ih.repay_scenario SET start_on = start_on
+     WHERE scenario_id = ANY (batch) AND start_on_new IS NULL;
+    last_id := batch[array_length(batch, 1)];
+    COMMIT;
+  END LOOP;
+END $$;
+```
 
 ### Running them
 
