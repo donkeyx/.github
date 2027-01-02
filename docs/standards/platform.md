@@ -20,6 +20,12 @@ Every repo has these, and they do the same thing everywhere:
 
 Extra targets are fine. These five always exist.
 
+Keep the Makefile thin:
+
+* make is the menu, not the build system. targets only call `go`, `docker`, `helm` or a script in `scripts/`. no real logic in the Makefile
+* plain `make` runs `help` (`.DEFAULT_GOAL := help`). tools like codeql's autobuild run a bare `make`, and if that lands on `dev` it sits there running the app forever
+* if a repo starts needing clever make tricks, move that into a script, or it's time to revisit the tool (`just` is the one worth a look)
+
 ## Data formats
 
 * store UTC. RFC 3339 on the wire. Adelaide time only when it's displayed
