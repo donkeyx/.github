@@ -2,6 +2,15 @@
 
 This is the short list I actually follow across the donkeyx repos.
 
+The longer versions live in `docs/standards`:
+
+* [Naming](docs/standards/naming.md): one naming chain from table to type to API to image to namespace, so knowing one name gets you the rest
+* [Platform](docs/standards/platform.md): repo template, make targets, data formats, secrets, containers, [health endpoints](docs/standards/platform.md#health-endpoints), Helm, observability names, testing, environments, dependencies
+* [Go](docs/standards/go.md): modules, packages, layout, errors, context, slog, config, tests, lint
+* [Dev patterns](docs/standards/dev-patterns.md): PRs, commits, ADRs, HTTP APIs, observability
+* [Databases](docs/standards/databases.md): normalising with sense (what we don't do, what's fine), types, ids, constraints, migrations
+* [CI/CD](docs/standards/cicd.md): workflow names, checks, the rc/promote flow, deploys
+
 ## Git and PRs
 
 * default branch is `master`
@@ -31,8 +40,30 @@ This is the short list I actually follow across the donkeyx repos.
 ## Go
 
 * `gofmt`, `go vet`, `go test -race`
-* `govulncheck` on the services that already run it
+* `govulncheck` and golangci-lint on every Go repo. the shared lint config is [`configs/golangci.yml`](configs/golangci.yml)
+* module path is `github.com/donkeyx/<repo>`, with `/vN` from v2 on
+* apps keep their packages under `internal/`, binaries in `cmd/<name>/`
+* `log/slog`, errors wrapped with `%w`, ctx first on anything doing I/O
 * CodeQL on the Go repos, including a weekly schedule
+
+## Dev patterns
+
+* pragmatism over purity. these are defaults, applied with judgement
+* loose coupling, high cohesion, convention over configuration. the rest hangs off these ([principles](docs/standards/dev-patterns.md#principles))
+* no ceremony: no getters/setters or `GetFoo`, no single-implementation interfaces, no factory/manager/builder layers. abstractions earn their place
+* services are ports and adapters lite: feature packages under `internal/` with transport, service and store, consumer-side interfaces and constructor wiring in main. CLIs just get `cmd/` plus a couple of internal packages
+* functional core, imperative shell. 12-factor env config. extract on the second consumer, not before
+* small PRs, squash merged, conventional prefix on the title
+* ADRs in `docs/adr/` for the big calls ([template](docs/adr/0000-template.md))
+* HTTP APIs on huma v2 and `net/http`: OpenAPI 3.1 from code, RFC 9457 errors
+* OpenTelemetry everywhere, with `trace_id` in the logs
+
+## Databases
+
+* normalise to stop duplicated facts drifting, roughly 3NF/BCNF where it pays off, not to the extremes. if two copies can disagree and it would matter, fix it. otherwise keep it simple ([databases](docs/standards/databases.md))
+* data we store for others or ingest from outside stays as received (jsonb plus source, version, received_at). we only normalise the bits we own or query on
+* no unbounded reads: keyset pagination on every list, page args in store signatures, no `SELECT *`, no N+1, a `statement_timeout` per service
+* forward-only migrations, `timestamptz`, real FKs, uuid ids
 
 ## Releases
 
